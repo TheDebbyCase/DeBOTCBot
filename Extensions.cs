@@ -7,24 +7,25 @@ namespace DeBOTCBot
     public static class Extensions
     {
         public const string Vowels = "aeiouAEIOU";
-        public static async Task<bool> RespondRegistered(this CommandContext context, ServerInfo info, DiscordMessageBuilder builder)
+        public static async Task<ulong> RespondRegistered(this CommandContext context, ServerInfo info, DiscordMessageBuilder builder)
         {
             return info.RegisterMessage(await context.EditResponseAsync(builder));
         }
-        public static async Task<bool> RespondRegistered(this CommandContext context, ServerInfo info, string content)
+        public static async Task<ulong> RespondRegistered(this CommandContext context, ServerInfo info, string content)
         {
             return await context.RespondRegistered(info, new DiscordMessageBuilder().WithContent(content));
         }
-        public static async Task<bool> FollowupRegistered(this SlashCommandContext context, ServerInfo info, DiscordFollowupMessageBuilder builder)
+        public static async Task<ulong> FollowupRegistered(this SlashCommandContext context, ServerInfo info, DiscordFollowupMessageBuilder builder)
         {
             return info.RegisterMessage(await context.FollowupAsync(builder));
         }
-        public static async Task<bool> FollowupRegistered(this SlashCommandContext context, ServerInfo info, string content, bool ephemeral = false)
+        public static async Task<ulong> FollowupRegistered(this SlashCommandContext context, ServerInfo info, string content, bool ephemeral = false)
         {
             return await context.FollowupRegistered(info, new DiscordFollowupMessageBuilder().WithContent(content).AsEphemeral(ephemeral));
         }
         public static Dictionary<TKey, TValue> Merge<TKey, TValue>(this Dictionary<TKey, TValue> dictionary, params Dictionary<TKey, TValue>[] toMerge)
         {
+            dictionary ??= [];
             IEnumerable<KeyValuePair<TKey, TValue>> dictBuilder = dictionary;
             for (int i = 0; i < toMerge.Length; i++)
             {
@@ -126,6 +127,55 @@ namespace DeBOTCBot
                 name = name.Replace(invalid[i].ToString(), "");
             }
             return name;
+        }
+        public static T Random<T>(this List<T> list)
+        {
+            if (list == null || (list != null && list.Count == 0))
+            {
+                return default;
+            }
+            return list[System.Random.Shared.Next(0, list.Count)];
+        }
+        public static bool LengthWithin(this string value, int max, int min = 0)
+        {
+            return value.Length > min && value.Length <= max;
+        }
+        public static T[] NullIfEmpty<T>(this T[] array)
+        {
+            if (array is null || (array is not null && array.Length == 0))
+            {
+                return null;
+            }
+            return array;
+        }
+        public static string Truncate(this string value, int max)
+        {
+            return new string(value.ToCharArray().Truncate(max));
+        }
+        public static T[] Trim<T>(this T[] array)
+        {
+            if (array == null)
+            {
+                return array;
+            }
+            List<T> list = [];
+            for (int i = 0; i < array.Length; i++)
+            {
+                if (array[i] == null)
+                {
+                    continue;
+                }
+                list.Add(array[i]);
+            }
+            return list.ToArray().NullIfEmpty();
+        }
+        public static T[] Truncate<T>(this T[] array, int max)
+        {
+            if (array == null || (array != null && array.Length <= max))
+            {
+                return array;
+            }
+            return array[..max];
         }
     }
 }

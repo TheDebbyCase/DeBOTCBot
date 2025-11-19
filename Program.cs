@@ -13,6 +13,8 @@ using System.Diagnostics;
 using DSharpPlus.Commands.Trees;
 using System.Reflection;
 using DSharpPlus.Commands.Processors.SlashCommands.ArgumentModifiers;
+using System.Text.Json.Serialization;
+using System.Linq;
 namespace DeBOTCBot
 {
     public enum LogType
@@ -27,16 +29,13 @@ namespace DeBOTCBot
         public ServerSaveInfo(ServerInfo info)
         {
             botcScripts = info.botcGame.scripts;
+            Dictionary<string, CustomToken>[] newCustoms = [..info.botcGame.customTokens.Values];
+            customTokens = customTokens.Merge(newCustoms);
         }
-        public ulong storytellerRoleID = default;
-        public ulong genericPlayerRoleID = default;
-        public ulong announcementsChannelID = default;
-        public ulong storytellerChannelID = default;
-        public ulong townChannelID = default;
-        public ulong homesCategoryID = default;
-        public Dictionary<string, string[]> botcScripts = default;
-        public Dictionary<string, int> botcChannels = default;
-        public List<string> botcHomes = default;
+        [JsonPropertyName("Scripts")]
+        public Dictionary<string, ScriptInfo> botcScripts = default;
+        [JsonPropertyName("Custom Tokens")]
+        public Dictionary<string, CustomToken> customTokens = default;
     }
     public class ServerInfo(DiscordGuild guild)
     {
@@ -157,11 +156,12 @@ namespace DeBOTCBot
             }
             return await NewMessage(channel, builder);
         }
-        public bool RegisterMessage(DiscordMessage message)
+        public ulong RegisterMessage(DiscordMessage message)
         {
-            return messages.TryAdd(message.Id, message);
+            messages.TryAdd(message.Id, message);
+            return message.Id;
         }
-        public async Task<bool> RegisterMessage(ulong id)
+        public async Task<ulong> RegisterMessage(ulong id)
         {
             return RegisterMessage(await GetMessage(id));
         }
@@ -281,19 +281,21 @@ namespace DeBOTCBot
         {
             return await DeleteRole(role.Id);
         }
-        public bool RegisterChannel(DiscordChannel channel)
+        public ulong RegisterChannel(DiscordChannel channel)
         {
-            return channels.TryAdd(channel.Id, channel);
+            channels.TryAdd(channel.Id, channel);
+            return channel.Id;
         }
-        public async Task<bool> RegisterChannel(ulong id)
+        public async Task<ulong> RegisterChannel(ulong id)
         {
             return RegisterChannel(await server.GetChannelAsync(id));
         }
-        public bool RegisterRole(DiscordRole role)
+        public ulong RegisterRole(DiscordRole role)
         {
-            return roles.TryAdd(role.Id, role);
+            roles.TryAdd(role.Id, role);
+            return role.Id;
         }
-        public async Task<bool> RegisterRole(ulong id)
+        public async Task<ulong> RegisterRole(ulong id)
         {
             return RegisterRole(await server.GetRoleAsync(id));
         }
@@ -546,6 +548,23 @@ namespace DeBOTCBot
                 }
             }
         }
+        [Command("test")]
+        public static async Task BOTCTestCommand(SlashCommandContext context)
+        {
+            ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
+            await context.DeferResponseAsync(true);
+            try
+            {
+                DiscordModalBuilder modal = new DiscordModalBuilder()
+                    .AddTextDisplay("Character to Add")
+                    .AddTextInput(new DiscordTextInputComponent() { }, "deB_BOTCCharacterInput");
+                await context.RespondWithModalAsync(modal);
+            }
+            catch (Exception exception)
+            {
+                await info.Log(exception);
+            }
+        }
     }
     public static class BOTCCommands
     {
@@ -567,6 +586,7 @@ namespace DeBOTCBot
             finalDict.Add("scripts night", "Creates a night order from a specified, available, script, then sends an ephemeral message with each character token, organised by the order they wake at night.");
             finalDict.Add("scripts roll", "Creates a grimoire from a specified, available, script, and number of players, then sends an ephemeral message with a grimoire, with characters organised by type, and a night order sheet.");
             finalDict.Add("scripts default", "### Required Permission: Manage Channels\rResets available scripts to the 3 official scripts.");
+            finalDict.Add("scripts build", "### Required Permission: Manage Channels\rStarts a script builder");
             return finalDict;
         }
         public class HelpAutoComplete : SimpleAutoCompleteProvider
@@ -682,19 +702,9 @@ namespace DeBOTCBot
             ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
             await info.Log("Attempting to show Pandemonium Institute info!");
             await context.DeferResponseAsync(true);
-            string response;
             try
             {
-                response = "This bot is not associated with official Blood on The Clocktower or Pandemonium Institute, please see the official website and patreon for official tools, information and to show support for the game\r[Blood on The Clocktower Website](https://bloodontheclocktower.com)\r[Blood on The Clocktower Patreon](https://www.patreon.com/botconline)";
-            }
-            catch (Exception exception)
-            {
-                response = "Something went wrong while showing Pandemonium Institute information!";
-                await info.Log(exception);
-            }
-            try
-            {
-                await context.RespondRegistered(info, response);
+                await context.RespondRegistered(info, DeBOTCBot.Disclaimer);
             }
             catch (Exception exception)
             {
@@ -788,7 +798,7 @@ namespace DeBOTCBot
                 string response;
                 try
                 {
-                    if (BOTCCharacters.TokenExists(token, out string exactToken))
+                    if (info.botcGame.TokenExists(token, out string exactToken))
                     {
                         response = $"## {exactToken}:\r{BOTCCharacters.allTokens[exactToken].description}";
                     }
@@ -823,7 +833,7 @@ namespace DeBOTCBot
                     ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
                     try
                     {
-                        Dictionary<string, string[]> scripts = info.botcGame.scripts;
+                        Dictionary<string, ScriptInfo> scripts = info.botcGame.scripts;
                         if (scripts != null)
                         {
                             return await Task.Run(() => { return scripts.Keys.Where((x) => x.StartsWith(context.UserInput, StringComparison.InvariantCultureIgnoreCase)).Select((x) => new DiscordAutoCompleteChoice(x, x)); });
@@ -891,14 +901,13 @@ namespace DeBOTCBot
                 {
                     if (info.botcGame.ScriptExists(script, out string correctedScript))
                     {
-                        
-                        string[] scriptTokens = info.botcGame.scripts[correctedScript];
                         response = $"## {correctedScript}:";
                         CharacterType[] characterTypes = Enum.GetValues<CharacterType>();
-                        for (int j = 0; j < characterTypes.Length; j++)
+                        ScriptInfo scriptInfo = info.botcGame.scripts[correctedScript];
+                        for (int j = 0; j < BOTCCharacters.types.Length; j++)
                         {
-                            CharacterType type = characterTypes[j];
-                            List<Token> tokensOfType = [..BOTCCharacters.allTokens.Values.Where((x) => x.characterType == type && scriptTokens.Contains(x.characterName))];
+                            CharacterType type = BOTCCharacters.types[j];
+                            List<Token> tokensOfType = [..scriptInfo.tokens[type].Values];
                             for (int k = 0; k < tokensOfType.Count; k++)
                             {
                                 if (k == 0)
@@ -936,7 +945,7 @@ namespace DeBOTCBot
             [Command("new")]
             [Description("Add a new BOTC script")]
             [RequirePermissions(DiscordPermission.ManageChannels)]
-            public static async Task BOTCScriptAddCommand(SlashCommandContext context, [Description("The name of the new script")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script, [Description("Tokens to add to the script (Separated by \",\")")] string tokens)
+            public static async Task BOTCScriptAddCommand(SlashCommandContext context, [Description("The name of the new script")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script, [Description("Tokens to add to the script (Separated by \",\")")] string tokens, string author = "Anonymous")
             {
                 ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
                 await info.Log($"Adding new script with name: \"{script}\"");
@@ -948,13 +957,18 @@ namespace DeBOTCBot
                 {
                     if (!info.botcGame.ScriptExists(script, out string correctedScript))
                     {
-                        response = $"# {script}:\r## - Tokens\r";
+                        response = $"# {script}";
+                        if (author != string.Empty)
+                        {
+                            response += $" *by {author}*";
+                        }
+                        response += $":\r## - Tokens\r";
                         string[] tokensArray = tokens.Split(", ");
                         int loopHalf = (int)MathF.Floor(tokensArray.Length / 2f) - 1;
                         List<string> tokensToAdd = [];
                         for (int i = 0; i < tokensArray.Length; i++)
                         {
-                            if (BOTCCharacters.TokenExists(tokensArray[i], out string newToken) && !tokensToAdd.Contains(newToken))
+                            if (info.botcGame.TokenExists(tokensArray[i], out string newToken) && !tokensToAdd.Contains(newToken))
                             {
                                 response += $"  - {newToken}\r";
                                 tokensToAdd.Add(newToken);
@@ -964,7 +978,7 @@ namespace DeBOTCBot
                                 halfway = response.Length;
                             }
                         }
-                        info.botcGame.scripts.Add(script, [.. tokensToAdd]);
+                        info.botcGame.scripts.Add(script, new ScriptInfo(info, [..tokensToAdd], name: script, author: author));
                         await DeBOTCBot.SaveServerInfo(info);
                         split = response.Length > 2000;
                     }
@@ -1018,10 +1032,24 @@ namespace DeBOTCBot
                             string[] toAddArray = add.Split(",");
                             if (toAddArray.Length > 0)
                             {
+                                CharacterType[] characterTypes = Enum.GetValues<CharacterType>();
                                 response += "\r## - Adding:\r";
                                 for (int i = 0; i < toAddArray.Length; i++)
                                 {
-                                    if (BOTCCharacters.TokenExists(toAddArray[i], out string newToken) && !tokensToAdd.Contains(newToken) && !info.botcGame.scripts[correctedScript].Contains(newToken))
+                                    if (!info.botcGame.TokenExists(toAddArray[i], out string newToken))
+                                    {
+                                        continue;
+                                    }
+                                    bool check = false;
+                                    for (int j = 0; j < 4; j++)
+                                    {
+                                        check = !info.botcGame.scripts[correctedScript].tokens[characterTypes[j]].ContainsKey(newToken);
+                                        if (check)
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    if (check && !tokensToAdd.Contains(newToken))
                                     {
                                         response += $"  - {newToken}\r";
                                         tokensToAdd.Add(newToken);
@@ -1039,7 +1067,20 @@ namespace DeBOTCBot
                                 response += "\r## - Removing:\r";
                                 for (int i = 0; i < toRemoveArray.Length; i++)
                                 {
-                                    if (BOTCCharacters.TokenExists(toRemoveArray[i], out string newToken) && !tokensToRemove.Contains(newToken) && info.botcGame.scripts[correctedScript].Contains(newToken))
+                                    if (!info.botcGame.TokenExists(toRemoveArray[i], out string newToken))
+                                    {
+                                        continue;
+                                    }
+                                    bool check = false;
+                                    for (int j = 0; j < BOTCCharacters.types.Length; j++)
+                                    {
+                                        check = !info.botcGame.scripts[correctedScript].tokens[BOTCCharacters.types[j]].ContainsKey(newToken);
+                                        if (check)
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    if (check && !tokensToRemove.Contains(newToken))
                                     {
                                         response += $"  - {newToken}\r";
                                         tokensToRemove.Add(newToken);
@@ -1047,10 +1088,10 @@ namespace DeBOTCBot
                                 }
                             }
                         }
-                        List<string> finalTokens = [..info.botcGame.scripts[correctedScript]];
+                        List<string> finalTokens = [..info.botcGame.scripts[correctedScript].AllTokens.Keys];
                         finalTokens.AddRange(tokensToAdd);
                         finalTokens.RemoveAll(tokensToRemove.Contains);
-                        info.botcGame.scripts[correctedScript] = [..finalTokens];
+                        info.botcGame.scripts[correctedScript].OverrideTokens([..finalTokens]);
                         await DeBOTCBot.SaveServerInfo(info);
                         split = response.Length > 2000;
                     }
@@ -1133,7 +1174,7 @@ namespace DeBOTCBot
                 {
                     if (info.botcGame.ScriptExists(script, out string correctedScript))
                     {
-                        response = $"# {correctedScript}\r{DeBOTCBot.GenerateNightOrderMessage(info.botcGame.scripts[correctedScript], out split, out halfway)}";
+                        response = $"# {correctedScript}\r{DeBOTCBot.GenerateNightOrderMessage([..info.botcGame.scripts[correctedScript].AllTokens.Keys], out split, out halfway)}";
                     }
                     else
                     {
@@ -1178,7 +1219,7 @@ namespace DeBOTCBot
                 {
                     if (info.botcGame.ScriptExists(script, out string correctedScript))
                     {
-                        string[] scriptTokens = info.botcGame.scripts[correctedScript];
+                        string[] scriptTokens = [..info.botcGame.scripts[correctedScript].AllTokens.Keys];
                         response = await Task.Run(() => DeBOTCBot.GenerateTokenMessage(info, scriptTokens, players));
                         responseNext = await Task.Run(() => DeBOTCBot.GenerateNightOrderMessage(scriptTokens, out split, out halfway));
                     }
@@ -1249,73 +1290,103 @@ namespace DeBOTCBot
                     await info.Log(exception);
                 }
             }
-            [Command("json")]
-            [Description("Create a JSON file for a specific script")]
-            public static async Task BOTCScriptJSONCommand(SlashCommandContext context, [Description("The author of this script")] string author, [Description("The script to create a JSON for")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script)
-            {
-                ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                await info.Log($"Creating JSON file for script with name: \"{script}\"");
-                string response;
-                string filePath = null;
-                FileStream file = null;
-                await context.DeferResponseAsync(true);
-                try
-                {
-                    if (info.botcGame.ScriptExists(script, out string correctedScript))
-                    {
-                        response = $"Script JSON created!";
-                        filePath = $"{Serialization.infoFilePath}\\{correctedScript.ValidFileName()} by {author.ValidFileName()}.json";
-                        StreamWriter stream = File.CreateText(filePath);
-                        await stream.WriteAsync(ScriptJSONPart.WriteScriptJSON(author, correctedScript, info.botcGame.scripts[correctedScript].Reverse().ToArray()));
-                        stream.Close();
-                        file = new(filePath, FileMode.Open);
-                        await DeBOTCBot.SaveServerInfo(info);
-                    }
-                    else
-                    {
-                        response = $"Script: \"{script}\" could not be found!";
-                        await info.Log(response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    response = $"Something went wrong while creating JSON for script: \"{script}\"!";
-                    await info.Log(exception);
-                }
-                try
-                {
-                    if (file == null)
-                    {
-                        await context.RespondRegistered(info, response);
-                    }
-                    else
-                    {
-                        await context.RespondRegistered(info, new DiscordMessageBuilder().WithContent(response).AddFile(file, AddFileOptions.None));
-                    }
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
-                }
-                finally
-                {
-                    if (file != null)
-                    {
-                        await file.DisposeAsync();
-                    }
-                    if (File.Exists(filePath))
-                    {
-                        File.Delete(filePath);
-                    }
-                }
-            }
+            //[Command("json")]
+            //[Description("Create a JSON file for a specific script")]
+            //public static async Task BOTCScriptJSONCommand(SlashCommandContext context, [Description("The author of this script")] string author, [Description("The script to create a JSON for")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script)
+            //{
+            //    ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
+            //    await info.Log($"Creating JSON file for script with name: \"{script}\"");
+            //    string response;
+            //    string filePath = null;
+            //    FileStream file = null;
+            //    await context.DeferResponseAsync(true);
+            //    try
+            //    {
+            //        if (info.botcGame.ScriptExists(script, out string correctedScript))
+            //        {
+            //            response = $"Script JSON created!";
+            //            filePath = $"{Serialization.infoFilePath}\\{correctedScript.ValidFileName()} by {author.ValidFileName()}.json";
+            //            StreamWriter stream = File.CreateText(filePath);
+            //            await stream.WriteAsync(ScriptJSONPart.WriteScriptJSON(author, correctedScript, info.botcGame.scripts[correctedScript]));
+            //            stream.Close();
+            //            file = new(filePath, FileMode.Open);
+            //            await DeBOTCBot.SaveServerInfo(info);
+            //        }
+            //        else
+            //        {
+            //            response = $"Script: \"{script}\" could not be found!";
+            //            await info.Log(response);
+            //        }
+            //    }
+            //    catch (Exception exception)
+            //    {
+            //        response = $"Something went wrong while creating JSON for script: \"{script}\"!";
+            //        await info.Log(exception);
+            //    }
+            //    try
+            //    {
+            //        if (file == null)
+            //        {
+            //            await context.RespondRegistered(info, response);
+            //        }
+            //        else
+            //        {
+            //            await context.RespondRegistered(info, new DiscordMessageBuilder().WithContent(response).AddFile(file, AddFileOptions.None));
+            //        }
+            //    }
+            //    catch (Exception exception)
+            //    {
+            //        await info.Log(exception);
+            //    }
+            //    finally
+            //    {
+            //        if (file != null)
+            //        {
+            //            await file.DisposeAsync();
+            //        }
+            //        if (File.Exists(filePath))
+            //        {
+            //            File.Delete(filePath);
+            //        }
+            //    }
+            //}
+            //[Command("build")]
+            //[Description("Start building a script")]
+            //public static async Task BOTCScriptBuildCommand(SlashCommandContext context, [Description("The name of the script to make or edit")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script, [Description("Whether this script is intended for use in Teensyville games")] bool teensy = false)
+            //{
+            //    ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
+            //    await info.Log($"Building script of name: \"{script}\"");
+            //    await context.DeferResponseAsync(true);
+            //    try
+            //    {
+            //        if (info.botcGame.ScriptExists(script, out string correctedScript))
+            //        {
+            //            await context.RespondRegistered(info, "Starting script builder...");
+            //            ulong message = await info.NewMessage(context.Channel, "Starting...");
+            //            ScriptBuilder builder = new(info, message, correctedScript, context.Member.Id);
+            //            info.scriptBuilders.Add(message, builder);
+            //            await info.messages[message].ModifyAsync(builder.GenerateBuilder());
+            //            await context.DeleteResponseAsync();
+            //        }
+            //        else
+            //        {
+            //            await context.RespondRegistered(info, $"Script with name \"{script}\" could not be found!");
+            //        }
+            //    }
+            //    catch (Exception exception)
+            //    {
+            //        await info.Log(exception);
+            //    }
+            //}
         }
     }
     public class DeBOTCBot
     {
+        public const string Disclaimer = "This bot is not associated with official Blood on The Clocktower or Pandemonium Institute, please see the official website and patreon for official tools, information and to show support for the game\r[Blood on The Clocktower Website](https://bloodontheclocktower.com)\r[Blood on The Clocktower Patreon](https://www.patreon.com/botconline)\r-#All token art, description and design belongs to Steven Medway and The Pandemonium Institute";
         public const bool DebugBuild = true;
         public const DiscordIntents Intents = DiscordIntents.Guilds | DiscordIntents.GuildMembers | DiscordIntents.GuildMessages | DiscordIntents.MessageContents | DiscordIntents.GuildVoiceStates;
         public static readonly Dictionary<ulong, ServerInfo> activeServers = [];
+        public static DiscordClient Client;
         public static async Task Main()
         {
             Trace.Listeners.Add(new ConsoleTraceListener());
@@ -1330,6 +1401,10 @@ namespace DeBOTCBot
             await Serialization.ResetDebugLog();
             DiscordClientBuilder builder = DiscordClientBuilder.CreateDefault(token, Intents);
             builder.ConfigureEventHandlers(b => b
+            .HandleMessageDeleted(MessageDeleted)
+            .HandleChannelDeleted(ChannelDeleted)
+            .HandleGuildRoleDeleted(RoleDeleted)
+            .HandleGuildMemberRemoved(MemberLeft)
             .HandleGuildCreated(JoinedServer)
             .HandleComponentInteractionCreated(Interaction)
             .HandleGuildDeleted(LeftServer)
@@ -1338,9 +1413,9 @@ namespace DeBOTCBot
             .HandleZombied(ConnectionZombied))
             .UseInteractivity(new InteractivityConfiguration() { ResponseBehavior = DSharpPlus.Interactivity.Enums.InteractionResponseBehavior.Ack, Timeout = TimeSpan.FromSeconds(30) })
             .UseCommands(CommandsAction)
-            .DisableDefaultLogging();
-            DiscordClient client = builder.Build();
-            await client.ConnectAsync(new DiscordActivity("Blood on The Clocktower", DiscordActivityType.Playing), DiscordUserStatus.Online);
+            /*.DisableDefaultLogging()*/;
+            Client = builder.Build();
+            await Client.ConnectAsync(new DiscordActivity("Blood on The Clocktower", DiscordActivityType.Playing), DiscordUserStatus.Online);
             await Task.Delay(-1);
         }
         public static void CommandsAction(IServiceProvider serviceProvider, CommandsExtension extension)
@@ -1474,7 +1549,8 @@ namespace DeBOTCBot
         }
         public static async Task<ServerSaveInfo> GetSavedInfo(ulong id)
         {
-            return await Serialization.ReadFromFile<ServerSaveInfo>($"{Serialization.infoFilePath}\\{id}.json");
+            ServerSaveInfo saveInfo = await Serialization.ReadFromFile<ServerSaveInfo>($"{Serialization.infoFilePath}\\{id}.json");
+            return saveInfo;
         }
         public static async Task InitializeServer(DiscordGuild guild)
         {
@@ -1502,15 +1578,70 @@ namespace DeBOTCBot
                 return;
             }
             ServerInfo info = activeServers[args.Guild.Id];
-            await info.Log($"Button Pressed with ID: \"{args.Id}\"");
-            if (args.Interaction.ResponseState == DiscordInteractionResponseState.Replied)
+            string id = args.Id["deB_BOTC".Length..];
+            await info.Log($"Button Pressed with ID: \"{id}\"");
+            string[] validTypes = ["Builder"];
+            string type = string.Empty;
+            for (int i = 0; i < validTypes.Length; i++)
             {
-                info.RegisterMessage(await args.Interaction.GetOriginalResponseAsync());
+                if (id.StartsWith(validTypes[i]))
+                {
+                    type = validTypes[i];
+                    break;
+                }
             }
-            else if (args.Interaction.ResponseState == DiscordInteractionResponseState.Unacknowledged)
+            if (type != string.Empty)
+            {
+                switch (type)
+                {
+                    case "Builder":
+                        {
+                            await BuilderButton(info, id["Builder".Length..], args);
+                            break;
+                        }
+                }
+            }
+            if (args.Interaction.ResponseState == DiscordInteractionResponseState.Unacknowledged)
             {
                 await args.Interaction.CreateResponseAsync(DiscordInteractionResponseType.DeferredMessageUpdate);
             }
+            else if (args.Interaction.ResponseState == DiscordInteractionResponseState.Replied)
+            {
+                info.RegisterMessage(await args.Interaction.GetOriginalResponseAsync());
+            }
+        }
+        public static async Task BuilderButton(ServerInfo info, string id, ComponentInteractionCreatedEventArgs args)
+        {
+            await args.Interaction.CreateResponseAsync(DiscordInteractionResponseType.DeferredMessageUpdate);
+        }
+        public static async Task MessageDeleted(DiscordClient client, MessageDeletedEventArgs args)
+        {
+            await Task.Run(() =>
+            {
+                ServerInfo info = activeServers[args.Guild.Id];
+                info.messages.Remove(args.Message.Id);
+            });
+        }
+        public static async Task ChannelDeleted(DiscordClient client, ChannelDeletedEventArgs args)
+        {
+            await Task.Run(() =>
+            {
+                activeServers[args.Guild.Id].channels.Remove(args.Channel.Id);
+            });
+        }
+        public static async Task RoleDeleted(DiscordClient client, GuildRoleDeletedEventArgs args)
+        {
+            await Task.Run(() =>
+            {
+                activeServers[args.Guild.Id].roles.Remove(args.Role.Id);
+            });
+        }
+        public static async Task MemberLeft(DiscordClient client, GuildMemberRemovedEventArgs args)
+        {
+            await Task.Run(() =>
+            {
+                activeServers[args.Guild.Id].members.Remove(args.Member.Id);
+            });
         }
         public static async Task JoinedServer(DiscordClient client, GuildCreatedEventArgs args)
         {

@@ -1,5 +1,5 @@
-﻿using System.Text.Json;
-using System.Text.Json.Nodes;
+﻿using System.Linq;
+
 namespace DeBOTCBot
 {
     public enum CharacterType
@@ -7,26 +7,212 @@ namespace DeBOTCBot
         Demon,
         Minion,
         Outsider,
-        Townsfolk
+        Townsfolk,
+        Traveller,
+        Fabled,
+        Loric
     }
-    public class ScriptJSONPart(string id)
+    public class ScriptJSON(string name, string author, string logo, bool hide, string background, string almanac, string[] bootlegger, string[] firstOrder, string[] otherOrder)
     {
-        public string id = id;
-        private static readonly JsonSerializerOptions options = new() { IncludeFields = true };
-        public static string WriteScriptJSON(string author, string name, string[] tokens)
+        public string id = "_meta";
+        public string name = name;
+        public string author = author;
+        public string logo = logo;
+        public bool hideTitle = hide;
+        public string background = background;
+        public string almanac = almanac;
+        public string[] bootlegger = bootlegger;
+        public string[] firstOrder = firstOrder;
+        public string[] otherOrder = otherOrder;
+        public static ScriptJSON Create(string name, string author = null, string logo = null, bool hideTitle = false, string background = null, string almanac = null, string[] bootlegger = null, string[] firstOrder = null, string[] otherOrder = null)
         {
-            JsonArray array = [JsonSerializer.SerializeToNode(new ScriptJSONMeta(author, name), options)];
-            for (int i = 0; i < tokens.Length; i++)
+            UriCreationOptions options = new();
+            if (Uri.TryCreate(background, options, out Uri newURI))
             {
-                array.Add(JsonSerializer.SerializeToNode(new ScriptJSONPart(BOTCCharacters.TokenToId(tokens[i])), options));
+                background = newURI.AbsoluteUri;
             }
-            return array.ToJsonString(new() { WriteIndented = true });
+            if (Uri.TryCreate(almanac, options, out newURI))
+            {
+                almanac = newURI.AbsoluteUri;
+            }
+            if (Uri.TryCreate(logo, options, out newURI))
+            {
+                logo = newURI.AbsoluteUri;
+            }
+            return new ScriptJSON(name.Truncate(50), author.Truncate(50), logo, hideTitle, background, almanac, bootlegger.NullIfEmpty().Truncate(10), firstOrder.NullIfEmpty().Truncate(30), otherOrder.NullIfEmpty().Truncate(30));
         }
     }
-    public class ScriptJSONMeta(string author, string name) : ScriptJSONPart("_meta")
+    public class ScriptToken(string id)
     {
-        public string author = author;
+        public string id = id;
+        public static ScriptToken Create(string id)
+        {
+            return new ScriptToken(id.Truncate(20));
+        }
+    }
+    public class CustomScriptToken(string id, string name, string team, string ability, string edition, string[] images, string flavour, int first, string firstDesc, int other, string otherDesc, string[] remindersLocal, string[] remindersGlobal, bool setup, Jinx[] jinxes, CharacterIntegration[] integration)
+    {
+        public string id = id;
         public string name = name;
+        public string[] image = images;
+        public string team = team;
+        public string edition = edition;
+        public string ability = ability;
+        public string flavor = flavour;
+        public int firstNight = first;
+        public string firstNightReminder = firstDesc;
+        public int otherNight = other;
+        public string otherNightReminder = otherDesc;
+        public string[] reminders = remindersLocal;
+        public string[] remindersGlobal = remindersGlobal;
+        public bool setup = setup;
+        public Jinx[] jinxes = jinxes;
+        public CharacterIntegration[] special = integration;
+        public static CustomScriptToken Create(string id, string name, CharacterType team, string ability, string[] images = null, string edition = null, string flavour = null, int firstNight = 0, string firstNightRemind = null, int otherNight = 0, string otherNightRemind = null, string[] remindersLocal = null, string[] remindersGlobal = null, bool setup = false, Jinx[] jinxes = null, CharacterIntegration[] integrations = null)
+        {
+            id = id.Truncate(50);
+            name = name.Truncate(30);
+            ability = ability.Truncate(250);
+            edition = edition.Truncate(50);
+            flavour = flavour.Truncate(500);
+            if (firstNight < 0)
+            {
+                firstNight = 0;
+            }
+            if (otherNight < 0)
+            {
+                otherNight = 0;
+            }
+            remindersLocal = remindersLocal.NullIfEmpty();
+            if (remindersLocal is not null)
+            {
+                remindersLocal = remindersLocal.Truncate(20);
+                for (int i = 0; i < remindersLocal.Length; i++)
+                {
+                    remindersLocal[i].Truncate(30);
+                }
+            }
+            remindersGlobal = remindersGlobal.NullIfEmpty();
+            if (remindersGlobal is not null)
+            {
+                remindersGlobal = remindersGlobal.Truncate(20);
+                for (int i = 0; i < remindersGlobal.Length; i++)
+                {
+                    remindersGlobal[i].Truncate(30);
+                }
+            }
+            jinxes = jinxes.NullIfEmpty();
+            integrations = integrations.NullIfEmpty();
+            images = images.NullIfEmpty();
+            if (images is not null)
+            {
+                UriCreationOptions options = new();
+                for (int i = 0; i < images.Length; i++)
+                {
+                    Uri.TryCreate(images[i], options, out Uri newURI);
+                    if (newURI is null)
+                    {
+                        images = null;
+                        break;
+                    }
+                    images[i] = newURI.AbsoluteUri;
+                }
+            }
+            return new CustomScriptToken(id, name, team.ToString().ToLower(), ability, edition, images, flavour, firstNight, firstNightRemind, otherNight, otherNightRemind, remindersLocal, remindersGlobal, setup, jinxes, integrations);
+        }
+    }
+    public class Jinx(string id, string reason)
+    {
+        public string id = id;
+        public string reason = reason;
+        public static Jinx Create(string id, string reason)
+        {
+            return new Jinx(id.Truncate(50), reason.Truncate(500));
+        }
+    }
+    public class CharacterIntegration(string name, string type, object value, string time, string global)
+    {
+        public string type = type;
+        public string name = name;
+        public object value = value;
+        public string time = time;
+        public string global = global;
+        public static CharacterIntegration Create(SpecialAbilityName name, SpecialAbilityType type, object value = null, GameTime time = GameTime.none, GlobalAbility global = GlobalAbility.none)
+        {
+            if (value is string)
+            {
+                value = (value as string).Truncate(50);
+            }
+            else if (value is not int)
+            {
+                value = null;
+            }
+            string nameString = name.ToString();
+            for (int i = 0; i < nameString.Length; i++)
+            {
+                if (Char.IsUpper(nameString[i]))
+                {
+                    nameString = nameString.Replace($"{nameString[i]}", $"-{Char.ToLower(nameString[i])}");
+                    break;
+                }
+            }
+            string returnTime = null;
+            string returnGlobal = null;
+            if (time != GameTime.none)
+            {
+                returnTime = time.ToString();
+            }
+            if (global != GlobalAbility.none)
+            {
+                returnGlobal = global.ToString();
+            }
+            return new CharacterIntegration(nameString, type.ToString(), value, returnTime, returnGlobal);
+        }
+    }
+    public enum SpecialAbilityName
+    {
+        grimoire,
+        pointing,
+        ghostVotes,
+        distributeRoles,
+        bagDisabled,
+        bagDuplicate,
+        multiplier,
+        hidden,
+        replaceCharacter,
+        player,
+        card,
+        openEyes
+    }
+    public enum GameTime
+    {
+        none,
+        pregame,
+        day,
+        night,
+        firstNight,
+        firstDay,
+        otherNight,
+        otherDay
+    }
+    public enum SpecialAbilityType
+    {
+        selection,
+        ability,
+        signal,
+        vote,
+        reveal,
+        player
+    }
+    public enum GlobalAbility
+    {
+        none,
+        townsfolk,
+        outsider,
+        minion,
+        demon,
+        traveller,
+        dead
     }
     public class Range2D
     {
@@ -70,7 +256,8 @@ namespace DeBOTCBot
         public readonly string description;
         public readonly int firstOrder;
         public readonly int otherOrder;
-        public Token(string name, TypeRanges addingTypes = null, string[] addingCharacters = null, string[] removingCharacters = null, bool rule = false, CharacterType[] neighbours = null, string desc = "")
+        public readonly string imageURL;
+        public Token(string name, TypeRanges addingTypes = null, string[] addingCharacters = null, string[] removingCharacters = null, bool rule = false, CharacterType[] neighbours = null, string desc = "", string url = "")
         {
             characterName = name;
             addingTypes ??= new();
@@ -79,32 +266,251 @@ namespace DeBOTCBot
             forbiddenPair = removingCharacters;
             specialRule = rule;
             neighbourGuarantees = neighbours;
-            if (neighbourGuarantees == null)
-            {
-                neighbourGuarantees = [];
-            }
-            else if (neighbourGuarantees.Length > 2)
+            neighbourGuarantees ??= [];
+            if (neighbourGuarantees.Length > 2)
             {
                 neighbourGuarantees = [neighbourGuarantees[0], neighbourGuarantees[1]];
             }
             description = desc;
             firstOrder = BOTCCharacters.GetNightOrder(characterName, true);
             otherOrder = BOTCCharacters.GetNightOrder(characterName, false);
+            imageURL = $"https://wiki.bloodontheclocktower.com/images/{url}.png";
+        }
+    }
+    public class CustomToken(string name, TypeRanges addingTypes = null, string[] addingCharacters = null, string[] removingCharacters = null, bool rule = false, CharacterType[] neighbours = null, string desc = "", string url = "") : Token(name, addingTypes, addingCharacters, removingCharacters, rule, neighbours, desc, url)
+    {
+        public List<string> images = [];
+        public string gameEdition;
+        public string flavourText;
+        public int firstNight;
+        public int otherNight;
+        public List<string> remindersLocal = [];
+        public List<string> remindersGlobal = [];
+        public bool useInSetup;
+        public List<Jinx> jinxes = [];
+        public List<CharacterIntegration> specialAbilities = [];
+        public void EditImage(int index, string newLink)
+        {
+            if (images.Count == 0)
+            {
+                return;
+            }
+            index = Math.Clamp(index, 0, images.Count - 1);
+            if (!Uri.TryCreate(newLink, new UriCreationOptions(), out Uri newURI))
+            {
+                return;
+            }
+            images[index] = newURI.AbsoluteUri;
+        }
+        public void InsertImageAt(int index, string newLink)
+        {
+            index = Math.Clamp(index, 0, images.Count - 1);
+            if (!Uri.TryCreate(newLink, new UriCreationOptions(), out Uri newURI))
+            {
+                return;
+            }
+            images.Insert(index, newURI.AbsoluteUri);
+        }
+        public void EditLocalReminder(int index, string newReminder)
+        {
+            if (remindersLocal.Count == 0)
+            {
+                return;
+            }
+            index = Math.Clamp(index, 0, remindersLocal.Count - 1);
+            remindersLocal[index] = newReminder;
+        }
+        public void InsertLocalReminderAt(int index, string newReminder)
+        {
+            index = Math.Clamp(index, 0, remindersLocal.Count - 1);
+            remindersLocal.Insert(index, newReminder);
+        }
+        public void EditGlobalReminder(int index, string newReminder)
+        {
+            if (remindersGlobal.Count == 0)
+            {
+                return;
+            }
+            index = Math.Clamp(index, 0, remindersGlobal.Count - 1);
+            remindersGlobal[index] = newReminder;
+        }
+        public void InsertGlobalReminderAt(int index, string newReminder)
+        {
+            index = Math.Clamp(index, 0, remindersGlobal.Count - 1);
+            remindersGlobal.Insert(index, newReminder);
+        }
+        public void NewJinx(string relatedCharacter, string reason)
+        {
+            jinxes.Add(Jinx.Create(BOTCCharacters.TokenToId(relatedCharacter), reason));
+        }
+        public void EditJinx(string id, string newID = null, string newReason = null)
+        {
+            Jinx target = jinxes.Where((x) => x.id == id).FirstOrDefault();
+            if (target == null)
+            {
+                return;
+            }
+            if (newID != null)
+            {
+                target.id = newID.Truncate(50);
+            }
+            if (newReason != null)
+            {
+                target.reason = newReason.Truncate(500);
+            }
+        }
+        public void EditJinx(int index, string newID = null, string newReason = null)
+        {
+            if (jinxes.Count == 0)
+            {
+                return;
+            }
+            index = Math.Clamp(index, 0, jinxes.Count - 1);
+            Jinx target = jinxes[index];
+            if (newID != null)
+            {
+                target.id = newID.Truncate(50);
+            }
+            if (newReason != null)
+            {
+                target.reason = newReason.Truncate(500);
+            }
+        }
+        public void InsertJinxAt(int index, Jinx jinx)
+        {
+            index = Math.Clamp(index, 0, jinxes.Count - 1);
+            jinxes.Insert(index, jinx);
+        }
+        public void InsertJinxAt(int index, string id, string reason)
+        {
+            index = Math.Clamp(index, 0, jinxes.Count - 1);
+            jinxes.Insert(index, Jinx.Create(id, reason));
+        }
+        public void NewIntegration(SpecialAbilityName name, SpecialAbilityType type, object value = null, GameTime time = GameTime.none, GlobalAbility global = GlobalAbility.none)
+        {
+            specialAbilities.Add(CharacterIntegration.Create(name, type, value, time, global));
+        }
+        public void EditIntegration(int index, SpecialAbilityName newName, SpecialAbilityType newType, object value = null, GameTime time = GameTime.none, GlobalAbility global = GlobalAbility.none)
+        {
+            if (specialAbilities.Count == 0)
+            {
+                return;
+            }
+            index = Math.Clamp(index, 0, specialAbilities.Count - 1);
+            specialAbilities[index] = CharacterIntegration.Create(newName, newType, value, time, global);
+        }
+        public void InsertIntegrationAt(int index, CharacterIntegration ability)
+        {
+            index = Math.Clamp(index, 0, specialAbilities.Count - 1);
+            specialAbilities.Insert(index, ability);
+        }
+        public void InsertIntegrationAt(int index, SpecialAbilityName name, SpecialAbilityType type, object value = null, GameTime time = GameTime.none, GlobalAbility global = GlobalAbility.none)
+        {
+            index = Math.Clamp(index, 0, specialAbilities.Count - 1);
+            specialAbilities.Insert(index, CharacterIntegration.Create(name, type, value, time, global));
+        }
+    }
+    public class ScriptInfo
+    {
+        public ServerInfo info;
+        public string name;
+        public string author;
+        public string logoLink;
+        public bool hideTitle;
+        public string backgroundLink;
+        public string almanacLink;
+        public List<string> bootlegger = [];
+        public List<string> firstOrder = [];
+        public List<string> otherOrder = [];
+        public Dictionary<CharacterType, Dictionary<string, Token>> tokens = new()
+        {
+            [CharacterType.Demon] = [],
+            [CharacterType.Minion] = [],
+            [CharacterType.Outsider] = [],
+            [CharacterType.Townsfolk] = [],
+            [CharacterType.Traveller] = [],
+            [CharacterType.Fabled] = [],
+            [CharacterType.Loric] = []
+        };
+        public Dictionary<string, Token> AllTokens
+        {
+            get
+            {
+                return new Dictionary<string, Token>().Merge([..tokens.Values]);
+            }
+        }
+        public ScriptInfo(ServerInfo info, string[] tokens, CustomToken[] custom = null, string name = "New Script", string author = "Anonymous", bool hide = false)
+        {
+            this.info = info;
+            this.name = name;
+            this.author = author;
+            hideTitle = hide;
+            for (int i = 0; i < BOTCCharacters.types.Length; i++)
+            {
+                this.tokens[BOTCCharacters.types[i]] = this.tokens[BOTCCharacters.types[i]].Merge(BOTCCharacters.tokens[BOTCCharacters.types[i]].Where((x) => tokens.Contains(x.Key)).ToDictionary());
+            }
+            if (custom != null)
+            {
+                for (int i = 0; i < custom.Length; i++)
+                {
+                    CustomToken customToken = custom[i];
+                    this.tokens[customToken.characterType].Add(customToken.characterName, customToken);
+                }
+            }
+        }
+        public void OverrideTokens(List<string> tokens)
+        {
+            for (int i = 0; i < BOTCCharacters.types.Length; i++)
+            {
+                this.tokens[BOTCCharacters.types[i]].Clear();
+                for (int j = 0; j < tokens.Count; j++)
+                {
+                    if (j < 0)
+                    {
+                        continue;
+                    }
+                    BOTCCharacters.tokens[BOTCCharacters.types[i]].TryGetValue(tokens[j], out Token token);
+                    if (info.botcGame.customTokens[BOTCCharacters.types[i]].TryGetValue(tokens[j], out CustomToken customToken))
+                    {
+                        token = customToken;
+                    }
+                    if (token != null)
+                    {
+                        this.tokens[BOTCCharacters.types[i]].Add(token.characterName, token);
+                        tokens.RemoveAt(j);
+                        j--;
+                    }
+                }
+            }
         }
     }
     public class BOTCCharacters
     {
+        public static readonly CharacterType[] types = Enum.GetValues<CharacterType>();
         public static readonly List<(string, string)> firstNightOrder = GenerateNightOrder(true);
         public static readonly List<(string, string)> otherNightOrder = GenerateNightOrder(false);
-        public static readonly Dictionary<string, Token> demonTokens = GenerateDemons();
-        public static readonly Dictionary<string, Token> minionTokens = GenerateMinions();
-        public static readonly Dictionary<string, Token> evilTokens = demonTokens.Merge(minionTokens);
-        public static readonly Dictionary<string, Token> outsiderTokens = GenerateOutsiders();
-        public static readonly Dictionary<string, Token> townsfolkTokens = GenerateTownsfolks();
-        public static readonly Dictionary<string, Token> goodTokens = outsiderTokens.Merge(townsfolkTokens);
-        public static readonly Dictionary<string, Token> allTokens = demonTokens.Merge(minionTokens, outsiderTokens, townsfolkTokens);
+        public static readonly Dictionary<CharacterType, Dictionary<string, Token>> tokens = new()
+        {
+            [CharacterType.Demon] = GenerateDemons(),
+            [CharacterType.Minion] = GenerateMinions(),
+            [CharacterType.Outsider] = GenerateOutsiders(),
+            [CharacterType.Townsfolk] = GenerateTownsfolks()
+        };
+        public static readonly Dictionary<string, Token> goodTokens = tokens[CharacterType.Outsider].Merge(tokens[CharacterType.Townsfolk]);
+        public static readonly Dictionary<string, Token> evilTokens = tokens[CharacterType.Demon].Merge(tokens[CharacterType.Minion]);
+        public static readonly Dictionary<string, Token> allTokens = goodTokens.Merge(evilTokens);
         public ServerInfo info;
-        public Dictionary<string, string[]> scripts;
+        public Dictionary<string, ScriptInfo> scripts = [];
+        public Dictionary<CharacterType, Dictionary<string, CustomToken>> customTokens = new()
+        {
+            [CharacterType.Demon] = [],
+            [CharacterType.Minion] = [],
+            [CharacterType.Outsider] = [],
+            [CharacterType.Townsfolk] = [],
+            [CharacterType.Traveller] = [],
+            [CharacterType.Fabled] = [],
+            [CharacterType.Loric] = []
+        };
         public void Initialize(ServerInfo newInfo = null)
         {
             if (newInfo != null)
@@ -114,10 +520,9 @@ namespace DeBOTCBot
             if (scripts == null || (scripts != null && scripts.Count == 0))
             {
                 info?.Log("Making default BOTC scripts");
-                scripts = [];
-                scripts.Add("Trouble Brewing", ["Imp", "Baron", "Scarlet Woman", "Spy", "Poisoner", "Saint", "Recluse", "Drunk", "Butler", "Mayor", "Soldier", "Slayer", "Virgin", "Ravenkeeper", "Monk", "Undertaker", "Fortune Teller", "Empath", "Chef", "Investigator", "Librarian", "Washerwoman"]);
-                scripts.Add("Sects & Violets", ["Vortox", "No Dashii", "Vigormortis", "Fang Gu", "Pit-Hag", "Cerenovus", "Witch", "Evil Twin", "Klutz", "Barber", "Sweetheart", "Mutant", "Sage", "Juggler", "Artist", "Philosopher", "Seamstress", "Savant", "Oracle", "Town Crier", "Flowergirl", "Mathematician", "Snake Charmer", "Dreamer", "Clockmaker"]);
-                scripts.Add("Bad Moon Rising", ["Po", "Shabaloth", "Pukka", "Zombuul", "Mastermind", "Assassin", "Devil's Advocate", "Godfather", "Moonchild", "Tinker", "Lunatic", "Goon", "Fool", "Pacifist", "Tea Lady", "Minstrel", "Professor", "Courtier", "Gossip", "Gambler", "Innkeeper", "Exorcist", "Chambermaid", "Sailor", "Grandmother"]);
+                scripts.Add("Trouble Brewing", new ScriptInfo(info, ["Washerwoman", "Librarian", "Investigator", "Chef", "Empath", "Fortune Teller", "Undertaker", "Monk", "Ravenkeeper", "Virgin", "Slayer", "Soldier", "Mayor", "Butler", "Drunk", "Recluse", "Saint", "Poisoner", "Spy", "Scarlet Woman", "Baron", "Imp"]));
+                scripts.Add("Sects & Violets", new ScriptInfo(info, ["Clockmaker", "Dreamer", "Snake Charmer", "Mathematician", "Flowergirl", "Town Crier", "Oracle", "Savant", "Seamstress", "Philosopher", "Artist", "Juggler", "Sage", "Mutant", "Sweetheart", "Barber", "Klutz", "Evil Twin", "Witch", "Cerenovus", "Pit-Hag", "Fang Gu", "Vigormortis", "No Dashii", "Vortox"]));
+                scripts.Add("Bad Moon Rising", new ScriptInfo(info, ["Grandmother", "Sailor", "Chambermaid", "Exorcist", "Innkeeper", "Gambler", "Gossip", "Courtier", "Professor", "Minstrel", "Tea Lady", "Pacifist", "Fool", "Goon", "Lunatic", "Tinker", "Moonchild", "Godfather", "Devil's Advocate", "Assassin", "Mastermind", "Zombuul", "Pukka", "Shabaloth", "Po"]));
             }
         }
         public List<Token> RollTokens(string[] script, int playerCount, out bool monstaGame)
@@ -887,25 +1292,25 @@ namespace DeBOTCBot
         public static Dictionary<string, Token> GenerateDemons()
         {
             List<Token> demons = [];
-            demons.Add(new("Al-Hadikhia", desc: "Each night (except the first), you may choose 3 players (all players learn who): each silently chooses to live or die, but if all live, all die"));
-            demons.Add(new("Fang Gu", addingTypes: new(outsiders: new(1)), desc: "Each night (except the first), choose a player: they die. The 1st Outsider this kills becomes an evil Fang Gu & you die instead\r[+1 Outsider]"));
-            demons.Add(new("Imp", desc: "Each night (except the first), choose a player: they die. If you kill yourself this way, a Minion becomes the Imp"));
-            demons.Add(new("Kazali", rule: true, desc: "Each night (except the first), choose a player: they die. You choose which players are which Minions\r[-? to +? Outsiders]"));
-            demons.Add(new("Legion", removingCharacters: ["Engineer"], rule: true, desc: "Each night (except the first), a player might die. Executions fail if only evil voted. You register as a Minion too\r[Most players are Legion]"));
-            demons.Add(new("Leviathan", desc: "If more than 1 good player is executed, evil wins. All players know you are in play. After day 5, evil wins"));
-            demons.Add(new("Lil' Monsta", removingCharacters: ["Summoner"], rule: true, desc: "Each night, Minions choose who babysits Lil' Monsta & \"is the Demon\". Each night (except the first), a player might die\r[+1 Minion]"));
-            demons.Add(new("Lleech", desc: "Each night (except the first), choose a player: they die. You start by choosing a player: they are poisoned. You die if & only if they are dead"));
-            demons.Add(new("Lord of Typhon", removingCharacters: ["Summoner"], addingTypes: new(minions: new(1)), rule: true, neighbours: [CharacterType.Minion, CharacterType.Minion], desc: "Each night (except the first), choose a player: they die. Evil characters are in a line. You are in the middle\r[+1 Minion. -? to +? Outsiders]"));
-            demons.Add(new("No Dashii", desc: "Each night (except the first), choose a player: they die. Your 2 Townsfolk neighbors are poisoned"));
-            demons.Add(new("Ojo", desc: "Each night (except the first), choose a character: they die. If they are not in play, the Storyteller chooses who dies"));
-            demons.Add(new("Po", desc: "Each night (except the first), you may choose a player: they die. If your last choice was no-one, choose 3 players tonight"));
-            demons.Add(new("Pukka", desc: "Each night, choose a player: they are poisoned. The previously poisoned player dies then becomes healthy"));
-            demons.Add(new("Riot", desc: "On day 3, Minions become Riot & nominees die but nominate an alive player immediately. This must happen"));
-            demons.Add(new("Shabaloth", desc: "Each night (except the first), choose 2 players: they die. A dead player you chose last night might be regurgitated"));
-            demons.Add(new("Vigormortis", addingTypes: new(outsiders: new(-1)), desc: "Each night (except the first), choose a player: they die. Minions you kill keep their ability & poison 1 Townsfolk neighbor\r[-1 Outsider]"));
-            demons.Add(new("Vortox", desc: "Each night (except the first), choose a player: they die. Townsfolk abilities yield false info. Each day, if no-one is executed, evil wins"));
-            demons.Add(new("Yaggababble", desc: "You start knowing a secret phrase. For each time you said it publicly today, a player might die"));
-            demons.Add(new("Zombuul", desc: "Each night (except the first), if no-one died today, choose a player: they die. The 1st time you die, you live but register as dead"));
+            demons.Add(new("Al-Hadikhia", desc: "Each night\\*, you may choose 3 players (all players learn who): each silently chooses to live or die, but if all live, all die", url: "1/18/Icon_alhadikhia"));
+            demons.Add(new("Fang Gu", addingTypes: new(outsiders: new(1)), desc: "Each night\\*, choose a player: they die. The 1st Outsider this kills becomes an evil Fang Gu & you die instead\r[+1 Outsider]", url: "0/0e/Icon_fanggu"));
+            demons.Add(new("Imp", desc: "Each night\\*, choose a player: they die. If you kill yourself this way, a Minion becomes the Imp", url: "5/5c/Icon_imp"));
+            demons.Add(new("Kazali", rule: true, desc: "Each night\\*, choose a player: they die. You choose which players are which Minions\r[-? to +? Outsiders]", url: "3/3c/Icon_kazali"));
+            demons.Add(new("Legion", removingCharacters: ["Engineer"], rule: true, desc: "Each night\\*, a player might die. Executions fail if only evil voted. You register as a Minion too\r[Most players are Legion]", url: "c/cb/Icon_legion"));
+            demons.Add(new("Leviathan", desc: "If more than 1 good player is executed, evil wins. All players know you are in play. After day 5, evil wins", url: "a/a7/Icon_leviathan"));
+            demons.Add(new("Lil' Monsta", removingCharacters: ["Summoner"], rule: true, desc: "Each night, Minions choose who babysits Lil' Monsta & \"is the Demon\". Each night\\*, a player might die\r[+1 Minion]", url: "c/c3/Icon_lilmonsta"));
+            demons.Add(new("Lleech", desc: "Each night\\*, choose a player: they die. You start by choosing a player: they are poisoned. You die if & only if they are dead", url: "7/70/Icon_lleech"));
+            demons.Add(new("Lord of Typhon", removingCharacters: ["Summoner"], addingTypes: new(minions: new(1)), rule: true, neighbours: [CharacterType.Minion, CharacterType.Minion], desc: "Each night\\*, choose a player: they die. Evil characters are in a line. You are in the middle\r[+1 Minion. -? to +? Outsiders]", url: "c/cf/Icon_lordoftyphon"));
+            demons.Add(new("No Dashii", desc: "Each night\\*, choose a player: they die. Your 2 Townsfolk neighbors are poisoned", url: "e/eb/Icon_nodashii"));
+            demons.Add(new("Ojo", desc: "Each night\\*, choose a character: they die. If they are not in play, the Storyteller chooses who dies", url: "6/6f/Icon_ojo"));
+            demons.Add(new("Po", desc: "Each night\\*, you may choose a player: they die. If your last choice was no-one, choose 3 players tonight", url: "b/b2/Icon_po"));
+            demons.Add(new("Pukka", desc: "Each night, choose a player: they are poisoned. The previously poisoned player dies then becomes healthy", url: "f/f4/Icon_pukka"));
+            demons.Add(new("Riot", desc: "On day 3, Minions become Riot & nominees die but nominate an alive player immediately. This must happen", url: "2/2d/Icon_riot"));
+            demons.Add(new("Shabaloth", desc: "Each night\\*, choose 2 players: they die. A dead player you chose last night might be regurgitated", url: "1/1f/Icon_shabaloth"));
+            demons.Add(new("Vigormortis", addingTypes: new(outsiders: new(-1)), desc: "Each night\\*, choose a player: they die. Minions you kill keep their ability & poison 1 Townsfolk neighbor\r[-1 Outsider]", url: "1/1a/Icon_vigormortis"));
+            demons.Add(new("Vortox", desc: "Each night\\*, choose a player: they die. Townsfolk abilities yield false info. Each day, if no-one is executed, evil wins", url: "8/89/Icon_vortox"));
+            demons.Add(new("Yaggababble", desc: "You start knowing a secret phrase. For each time you said it publicly today, a player might die", url: "0/08/Icon_yaggababble"));
+            demons.Add(new("Zombuul", desc: "Each night\\*, if no-one died today, choose a player: they die. The 1st time you die, you live but register as dead", url: "1/15/Icon_zombuul"));
             Dictionary<string, Token> newDict = [];
             for (int i = 0; i < demons.Count; i++)
             {
@@ -918,33 +1323,33 @@ namespace DeBOTCBot
         public static Dictionary<string, Token> GenerateMinions()
         {
             List<Token> minions = [];
-            minions.Add(new("Assassin", desc: "Once per game, at night (except the first), choose a player: they die, even if for some reason they could not"));
-            minions.Add(new("Baron", addingTypes: new(outsiders: new(2)), desc: "There are extra Outsiders in play\r[+2 Outsiders]"));
-            minions.Add(new("Boffin", desc: "The Demon (even if drunk or poisoned) has a not-in-play good character's ability. You both know which"));
-            minions.Add(new("Boomdandy", desc: "If you are executed, all but 3 players die. After a 10 to 1 countdown, the player with the most players pointing at them, dies"));
-            minions.Add(new("Cerenovus", desc: "Each night, choose a player & a good character: they are \"mad\" they are this character tomorrow, or might be executed"));
-            minions.Add(new("Devil's Advocate", desc: "Each night, choose a living player (different to last night): if executed tomorrow, they don't die"));
-            minions.Add(new("Evil Twin", desc: "You & an opposing player know each other. If the good player is executed, evil wins. Good can't win if you both live"));
-            minions.Add(new("Fearmonger", desc: "Each night, choose a player: if you nominate & execute them, their team loses. All players know if you choose a new player"));
-            minions.Add(new("Goblin", desc: "If you publicly claim to be the Goblin when nominated & are executed that day, your team wins"));
-            minions.Add(new("Godfather", addingTypes: new(outsiders: new(-1, 1, true)), removingCharacters: ["Heretic"], desc: "You start knowing which Outsiders are in play. If 1 died today, choose a player tonight: they die\r[-1 or +1 Outsider]"));
-            minions.Add(new("Harpy", desc: "Each night, choose 2 players: tomorrow, the 1st player is mad that the 2nd is evil, or one or both might die"));
-            minions.Add(new("Marionette", neighbours: [CharacterType.Demon], desc: "You think you are a good character, but you are not. The Demon knows who you are. You neighbor the Demon"));
-            minions.Add(new("Mastermind", desc: "If the Demon dies by execution (ending the game), play for 1 more day. If a player is then executed, their team loses"));
-            minions.Add(new("Mezepheles", desc: "You start knowing a secret word. The 1st good player to say this word becomes evil that night"));
-            minions.Add(new("Organ Grinder", desc: "All players keep their eyes closed when voting and the vote tally is secret. Each night, choose if you are drunk until dusk"));
-            minions.Add(new("Pit-Hag", desc: "Each night (except the first), choose a player & a character they become (if not in play). If a Demon is made, deaths tonight are arbitrary"));
-            minions.Add(new("Poisoner", desc: "Each night, choose a player: they are poisoned tonight and tomorrow day"));
-            minions.Add(new("Psychopath", desc: "Each day, before nominations, you may publicly choose a player: they die. If executed, you only die if you lose roshambo"));
-            minions.Add(new("Scarlet Woman", desc: "If there are 5 or more players alive & the Demon dies, you become the Demon"));
-            minions.Add(new("Spy", removingCharacters: ["Heretic"], desc: "Each night, you see the Grimoire. You might register as good & as a Townsfolk or Outsider, even if dead"));
-            minions.Add(new("Summoner", removingCharacters: ["Lord of Typhon", "Lil' Monsta"], addingTypes: new(demons: new(-1)), desc: "You get 3 bluffs. On the 3rd night, choose a player: they become an evil Demon of your choice\r[No Demon]"));
-            minions.Add(new("Vizier", desc: "All players know you are the Vizier. You cannot die during the day. If good voted, you may choose to execute immediately"));
-            minions.Add(new("Widow", removingCharacters: ["Heretic"], desc: "On your 1st night, look at the Grimoire & choose a player: they are poisoned. 1 good player knows a Widow is in play"));
-            minions.Add(new("Witch", desc: "Each night, choose a player: if they nominate tomorrow, they die. If just 3 players live, you lose this ability"));
-            minions.Add(new("Wizard", desc: "Once per game, choose to make a wish. If granted, it might have a price & leave a clue as to its nature"));
-            minions.Add(new("Wraith", desc: "You may choose to open your eyes at night. You wake when other evil players do"));
-            minions.Add(new("Xaan", rule: true, desc: "On night X, all Townsfolk are poisoned until dusk\r[X Outsiders]"));
+            minions.Add(new("Assassin", desc: "Once per game, at night\\*, choose a player: they die, even if for some reason they could not", url: "4/49/Icon_assassin"));
+            minions.Add(new("Baron", addingTypes: new(outsiders: new(2)), desc: "There are extra Outsiders in play\r[+2 Outsiders]", url: "6/6d/Icon_baron"));
+            minions.Add(new("Boffin", desc: "The Demon (even if drunk or poisoned) has a not-in-play good character's ability. You both know which", url: "e/e0/Icon_boffin"));
+            minions.Add(new("Boomdandy", desc: "If you are executed, all but 3 players die. After a 10 to 1 countdown, the player with the most players pointing at them, dies", url: "2/20/Icon_boomdandy"));
+            minions.Add(new("Cerenovus", desc: "Each night, choose a player & a good character: they are \"mad\" they are this character tomorrow, or might be executed", url: "4/45/Icon_cerenovus"));
+            minions.Add(new("Devil's Advocate", desc: "Each night, choose a living player (different to last night): if executed tomorrow, they don't die", url: "0/09/Icon_devilsadvocate"));
+            minions.Add(new("Evil Twin", desc: "You & an opposing player know each other. If the good player is executed, evil wins. Good can't win if you both live", url: "f/f4/Icon_eviltwin"));
+            minions.Add(new("Fearmonger", desc: "Each night, choose a player: if you nominate & execute them, their team loses. All players know if you choose a new player", url: "1/11/Icon_fearmonger"));
+            minions.Add(new("Goblin", desc: "If you publicly claim to be the Goblin when nominated & are executed that day, your team wins", url: "e/e2/Icon_goblin"));
+            minions.Add(new("Godfather", addingTypes: new(outsiders: new(-1, 1, true)), removingCharacters: ["Heretic"], desc: "You start knowing which Outsiders are in play. If 1 died today, choose a player tonight: they die\r[-1 or +1 Outsider]", url: "d/d0/Icon_godfather"));
+            minions.Add(new("Harpy", desc: "Each night, choose 2 players: tomorrow, the 1st player is mad that the 2nd is evil, or one or both might die", url: "d/d3/Icon_harpy"));
+            minions.Add(new("Marionette", neighbours: [CharacterType.Demon], desc: "You think you are a good character, but you are not. The Demon knows who you are. You neighbor the Demon", url: "c/cf/Icon_marionette"));
+            minions.Add(new("Mastermind", desc: "If the Demon dies by execution (ending the game), play for 1 more day. If a player is then executed, their team loses", url: "d/d5/Icon_mastermind"));
+            minions.Add(new("Mezepheles", desc: "You start knowing a secret word. The 1st good player to say this word becomes evil that night", url: "f/f2/Icon_mezepheles"));
+            minions.Add(new("Organ Grinder", desc: "All players keep their eyes closed when voting and the vote tally is secret. Each night, choose if you are drunk until dusk", url: "6/61/Icon_organgrinder"));
+            minions.Add(new("Pit-Hag", desc: "Each night\\*, choose a player & a character they become (if not in play). If a Demon is made, deaths tonight are arbitrary", url: "6/6b/Icon_pithag"));
+            minions.Add(new("Poisoner", desc: "Each night, choose a player: they are poisoned tonight and tomorrow day", url: "b/b1/Icon_poisoner"));
+            minions.Add(new("Psychopath", desc: "Each day, before nominations, you may publicly choose a player: they die. If executed, you only die if you lose roshambo", url: "a/a3/Icon_psychopath"));
+            minions.Add(new("Scarlet Woman", desc: "If there are 5 or more players alive & the Demon dies, you become the Demon", url: "1/13/Icon_scarletwoman"));
+            minions.Add(new("Spy", removingCharacters: ["Heretic"], desc: "Each night, you see the Grimoire. You might register as good & as a Townsfolk or Outsider, even if dead", url: "5/54/Icon_spy"));
+            minions.Add(new("Summoner", removingCharacters: ["Lord of Typhon", "Lil' Monsta"], addingTypes: new(demons: new(-1)), desc: "You get 3 bluffs. On the 3rd night, choose a player: they become an evil Demon of your choice\r[No Demon]", url: "1/1a/Icon_summoner"));
+            minions.Add(new("Vizier", desc: "All players know you are the Vizier. You cannot die during the day. If good voted, you may choose to execute immediately", url: "a/a4/Icon_vizier"));
+            minions.Add(new("Widow", removingCharacters: ["Heretic"], desc: "On your 1st night, look at the Grimoire & choose a player: they are poisoned. 1 good player knows a Widow is in play", url: "9/99/Icon_widow"));
+            minions.Add(new("Witch", desc: "Each night, choose a player: if they nominate tomorrow, they die. If just 3 players live, you lose this ability", url: "7/7b/Icon_witch"));
+            minions.Add(new("Wizard", desc: "Once per game, choose to make a wish. If granted, it might have a price & leave a clue as to its nature", url: "b/b5/Icon_wizard"));
+            minions.Add(new("Wraith", desc: "You may choose to open your eyes at night. You wake when other evil players do", url: "8/8f/Icon_wraith"));
+            minions.Add(new("Xaan", rule: true, desc: "On night X, all Townsfolk are poisoned until dusk\r[X Outsiders]", url: "0/0c/Icon_xaan"));
             Dictionary<string, Token> newDict = [];
             for (int i = 0; i < minions.Count; i++)
             {
@@ -957,29 +1362,29 @@ namespace DeBOTCBot
         public static Dictionary<string, Token> GenerateOutsiders()
         {
             List<Token> outsiders = [];
-            outsiders.Add(new("Barber", desc: "If you died today or tonight, the Demon may choose 2 players (not another Demon) to swap characters"));
-            outsiders.Add(new("Butler", desc: "Each night, choose a player (not yourself): tomorrow, you may only vote if they are voting too"));
-            outsiders.Add(new("Damsel", desc: "All Minions know a Damsel is in play. If a Minion publicly guesses you (once), your team loses"));
-            outsiders.Add(new("Drunk", desc: "You do not know you are the Drunk. You think you are a Townsfolk character, but you are not"));
-            outsiders.Add(new("Golem", desc: "You may only nominate once per game. When you do, if the nominee is not the Demon, they die"));
-            outsiders.Add(new("Goon", desc: "Each night, the 1st player to choose you with their ability is drunk until dusk. You become their alignment"));
-            outsiders.Add(new("Hatter", desc: "If you died today or tonight, the Minion & Demon players may choose new Minion & Demon characters to be"));
-            outsiders.Add(new("Heretic", removingCharacters: ["Godfather", "Spy", "Widow"], rule: true, desc: "Whoever wins, loses & whoever loses, wins, even if you are dead"));
-            outsiders.Add(new("Hermit", addingTypes: new(outsiders: new(-1, 0)), desc: "You have all Outsider abilities\r[-0 or -1 Outsider]"));
-            outsiders.Add(new("Klutz", desc: "When you learn that you died, publicly choose 1 alive player: if they are evil, your team loses"));
-            outsiders.Add(new("Lunatic", desc: "You think you are a Demon, but you are not. The Demon knows who you are & who you choose at night"));
-            outsiders.Add(new("Moonchild", desc: "When you learn that you died, publicly choose 1 alive player. Tonight, if it was a good player, they die"));
-            outsiders.Add(new("Mutant", desc: "If you are \"mad\" about being an Outsider, you might be executed"));
-            outsiders.Add(new("Ogre", desc: "On your 1st night, choose a player (not yourself): you become their alignment (you don't know which) even if drunk or poisoned"));
-            outsiders.Add(new("Plague Doctor", desc: "When you die, the Storyteller gains a Minion ability"));
-            outsiders.Add(new("Politician", desc: "If you were the player most responsible for your team losing, you change alignment & win, even if dead"));
-            outsiders.Add(new("Puzzlemaster", desc: "1 player is drunk, even if you die. If you guess (once) who it is, learn the Demon player, but guess wrong & get false info"));
-            outsiders.Add(new("Recluse", desc: "You might register as evil & as a Minion or Demon, even if dead"));
-            outsiders.Add(new("Saint", desc: "If you die by execution, your team loses"));
-            outsiders.Add(new("Snitch", desc: "Each Minion gets 3 bluffs"));
-            outsiders.Add(new("Sweetheart", desc: "When you die, 1 player is drunk from now on"));
-            outsiders.Add(new("Tinker", desc: "You might die at any time"));
-            outsiders.Add(new("Zealot", desc: "If there are 5 or more players alive, you must vote for every nomination"));
+            outsiders.Add(new("Barber", desc: "If you died today or tonight, the Demon may choose 2 players (not another Demon) to swap characters", url: "1/16/Icon_barber"));
+            outsiders.Add(new("Butler", desc: "Each night, choose a player (not yourself): tomorrow, you may only vote if they are voting too", url: "1/19/Icon_butler"));
+            outsiders.Add(new("Damsel", desc: "All Minions know a Damsel is in play. If a Minion publicly guesses you (once), your team loses", url: "d/dc/Icon_damsel"));
+            outsiders.Add(new("Drunk", desc: "You do not know you are the Drunk. You think you are a Townsfolk character, but you are not", url: "4/4a/Icon_drunk"));
+            outsiders.Add(new("Golem", desc: "You may only nominate once per game. When you do, if the nominee is not the Demon, they die", url: "2/2b/Icon_golem"));
+            outsiders.Add(new("Goon", desc: "Each night, the 1st player to choose you with their ability is drunk until dusk. You become their alignment", url: "6/6f/Icon_goon"));
+            outsiders.Add(new("Hatter", desc: "If you died today or tonight, the Minion & Demon players may choose new Minion & Demon characters to be", url: "4/44/Icon_hatter"));
+            outsiders.Add(new("Heretic", removingCharacters: ["Godfather", "Spy", "Widow"], rule: true, desc: "Whoever wins, loses & whoever loses, wins, even if you are dead", url: "4/4a/Icon_heretic"));
+            outsiders.Add(new("Hermit", addingTypes: new(outsiders: new(-1, 0)), desc: "You have all Outsider abilities\r[-0 or -1 Outsider]", url: "b/b4/Icon_hermit"));
+            outsiders.Add(new("Klutz", desc: "When you learn that you died, publicly choose 1 alive player: if they are evil, your team loses", url: "b/bc/Icon_klutz"));
+            outsiders.Add(new("Lunatic", desc: "You think you are a Demon, but you are not. The Demon knows who you are & who you choose at night", url: "6/64/Icon_lunatic"));
+            outsiders.Add(new("Moonchild", desc: "When you learn that you died, publicly choose 1 alive player. Tonight, if it was a good player, they die", url: "d/dc/Icon_moonchild"));
+            outsiders.Add(new("Mutant", desc: "If you are \"mad\" about being an Outsider, you might be executed", url: "2/2e/Icon_mutant"));
+            outsiders.Add(new("Ogre", desc: "On your 1st night, choose a player (not yourself): you become their alignment (you don't know which) even if drunk or poisoned", url: "2/25/Icon_ogre"));
+            outsiders.Add(new("Plague Doctor", desc: "When you die, the Storyteller gains a Minion ability", url: "e/e2/Icon_plaguedoctor"));
+            outsiders.Add(new("Politician", desc: "If you were the player most responsible for your team losing, you change alignment & win, even if dead", url: "a/a3/Icon_politician"));
+            outsiders.Add(new("Puzzlemaster", desc: "1 player is drunk, even if you die. If you guess (once) who it is, learn the Demon player, but guess wrong & get false info", url: "7/7a/Icon_puzzlemaster"));
+            outsiders.Add(new("Recluse", desc: "You might register as evil & as a Minion or Demon, even if dead", url: "6/60/Icon_recluse"));
+            outsiders.Add(new("Saint", desc: "If you die by execution, your team loses", url: "c/c9/Icon_saint"));
+            outsiders.Add(new("Snitch", desc: "Each Minion gets 3 bluffs", url: "c/c1/Icon_snitch"));
+            outsiders.Add(new("Sweetheart", desc: "When you die, 1 player is drunk from now on", url: "6/6a/Icon_sweetheart"));
+            outsiders.Add(new("Tinker", desc: "You might die at any time", url: "9/98/Icon_tinker"));
+            outsiders.Add(new("Zealot", desc: "If there are 5 or more players alive, you must vote for every nomination", url: "1/16/Icon_zealot"));
             Dictionary<string, Token> newDict = [];
             for (int i = 0; i < outsiders.Count; i++)
             {
@@ -992,75 +1397,75 @@ namespace DeBOTCBot
         public static Dictionary<string, Token> GenerateTownsfolks()
         {
             List<Token> townsfolks = [];
-            townsfolks.Add(new("Acrobat", desc: "Each night (except the first), choose a player: if they are or become drunk or poisoned tonight, you die"));
-            townsfolks.Add(new("Alchemist", desc: "You have a Minion ability. When using this, the Storyteller may prompt you to choose differently"));
-            townsfolks.Add(new("Alsaahir", desc: "Each day, if you publicly guess which players are Minion(s) and which are Demon(s), good wins"));
-            townsfolks.Add(new("Amnesiac", desc: "You do not know what your ability is. Each day, privately guess what it is: you learn how accurate you are"));
-            townsfolks.Add(new("Artist", desc: "Once per game, during the day, privately ask the Storyteller any yes/no question"));
-            townsfolks.Add(new("Atheist", rule: true, desc: "The Storyteller can break the game rules, and if executed, good wins, even if you are dead\r[No evil characters]"));
-            townsfolks.Add(new("Balloonist", addingTypes: new(outsiders: new(0, 1)), desc: "Each night, you learn a player of a different character type than last night\r[+0 or +1 Outsider]"));
-            townsfolks.Add(new("Banshee", desc: "If the Demon kills you, all players learn this. From now on, you may nominate twice per day and vote twice per nomination"));
-            townsfolks.Add(new("Bounty Hunter", desc: "You start knowing 1 evil player. If the player you know dies, you learn another evil player tonight\r[1 Townsfolk is evil]"));
-            townsfolks.Add(new("Cannibal", desc: "You have the ability of the recently killed executee. If they are evil, you are poisoned until a good player dies by execution"));
-            townsfolks.Add(new("Chambermaid", desc: "Each night, choose 2 alive players (not yourself): you learn how many woke tonight due to their ability"));
-            townsfolks.Add(new("Chef", desc: "You start knowing how many pairs of evil players there are"));
-            townsfolks.Add(new("Choirboy", addingCharacters: ["King"], desc: "If the Demon kills the King, you learn which player is the Demon\r[+the King]"));
-            townsfolks.Add(new("Clockmaker", desc: "You start knowing how many steps from the Demon to its nearest Minion"));
-            townsfolks.Add(new("Courtier", desc: "Once per game, at night, choose a character: they are drunk for 3 nights & 3 days"));
-            townsfolks.Add(new("Cult Leader", desc: "Each night, you become the alignment of an alive neighbor. If all good players choose to join your cult, your team wins"));
-            townsfolks.Add(new("Dreamer", desc: "Each night, choose a player (not yourself or Travellers): you learn 1 good & 1 evil character, 1 of which is correct"));
-            townsfolks.Add(new("Empath", desc: "Each night, you learn how many of your 2 alive neighbors are evil"));
-            townsfolks.Add(new("Engineer", removingCharacters: ["Legion"], desc: "Once per game, at night, choose which Minions or which Demon is in play"));
-            townsfolks.Add(new("Exorcist", desc: "Each night (except the first), choose a player (different to last night): the Demon, if chosen, learns who you are then doesn't wake tonight"));
-            townsfolks.Add(new("Farmer", desc: "When you die at night, an alive good player becomes a Farmer"));
-            townsfolks.Add(new("Fisherman", desc: "Once per game, during the day, visit the Storyteller for some advice to help your team win"));
-            townsfolks.Add(new("Flowergirl", desc: "Each night (except the first), you learn if a Demon voted today"));
-            townsfolks.Add(new("Fool", desc: "The 1st time you die, you don't"));
-            townsfolks.Add(new("Fortune Teller", desc: "Each night, choose 2 players: you learn if either is a Demon. There is a good player that registers as a Demon to you"));
-            townsfolks.Add(new("Gambler", desc: "Each night (except the first), choose a player & guess their character: if you guess wrong, you die"));
-            townsfolks.Add(new("General", desc: "Each night, you learn which alignment the Storyteller believes is winning: good, evil, or neither"));
-            townsfolks.Add(new("Gossip", desc: "Each day, you may make a public statement. Tonight, if it was true, a player dies"));
-            townsfolks.Add(new("Grandmother", desc: "You start knowing a good player & their character. If the Demon kills them, you die too"));
-            townsfolks.Add(new("High Priestess", desc: "Each night, learn which player the Storyteller believes you should talk to most"));
-            townsfolks.Add(new("Huntsman", addingCharacters: ["Damsel"], desc: "Once per game, at night, choose a living player: the Damsel, if chosen, becomes a not-in-play Townsfolk\r[+the Damsel]"));
-            townsfolks.Add(new("Innkeeper", desc: "Each night (except the first), choose 2 players: they can't die tonight, but 1 is drunk until dusk"));
-            townsfolks.Add(new("Investigator", desc: "You start knowing that 1 of 2 players is a particular Minion"));
-            townsfolks.Add(new("Juggler", desc: "On your 1st day, publicly guess up to 5 players' characters. That night, you learn how many you got correct"));
-            townsfolks.Add(new("King", desc: "Each night, if the dead equal or outnumber the living, you learn 1 alive character. The Demon knows you are the King"));
-            townsfolks.Add(new("Knight", desc: "You start knowing 2 players that are not the Demon"));
-            townsfolks.Add(new("Librarian", desc: "You start knowing that 1 of 2 players is a particular Outsider (Or that zero are in play)"));
-            townsfolks.Add(new("Lycanthrope", desc: "Each night (except the first), choose an alive player. If good, they die & the Demon doesn’t kill tonight. One good player registers as evil"));
-            townsfolks.Add(new("Magician", desc: "The Demon thinks you are a Minion. Minions think you are a Demon"));
-            townsfolks.Add(new("Mathematician", desc: "Each night, you learn how many players' abilities worked abnormally (since dawn) due to another character's ability"));
-            townsfolks.Add(new("Mayor", desc: "If only 3 players live & no execution occurs, your team wins. If you die at night, another player might die instead"));
-            townsfolks.Add(new("Minstrel", desc: "When a Minion dies by execution, all other players (except Travellers) are drunk until dusk tomorrow"));
-            townsfolks.Add(new("Monk", desc: "Each night (except the first), choose a player (not yourself): they are safe from the Demon tonight"));
-            townsfolks.Add(new("Nightwatchman", desc: "Once per game, at night, choose a player: they learn you are the Nightwatchman"));
-            townsfolks.Add(new("Noble", desc: "You start knowing 3 players, 1 and only 1 of which is evil"));
-            townsfolks.Add(new("Oracle", desc: "Each night (except the first), you learn how many dead players are evil"));
-            townsfolks.Add(new("Pacifist", desc: "Executed good players might not die"));
-            townsfolks.Add(new("Philosopher", desc: "Once per game, at night, choose a good character: gain that ability. If this character is in play, they are drunk"));
-            townsfolks.Add(new("Pixie", desc: "You start knowing 1 in-play Townsfolk. If you were mad that you were this character, you gain their ability when they die"));
-            townsfolks.Add(new("Poppy Grower", desc: "Minions & Demons do not know each other. If you die, they learn who each other are that night"));
-            townsfolks.Add(new("Preacher", desc: "Each night, choose a player: a Minion, if chosen, learns this. All chosen Minions have no ability"));
-            townsfolks.Add(new("Princess", desc: "On your 1st day, if you nominated & executed a player, the Demon doesn’t kill tonight"));
-            townsfolks.Add(new("Professor", desc: "Once per game, at night (except the first), choose a dead player: if they are a Townsfolk, they are resurrected"));
-            townsfolks.Add(new("Ravenkeeper", desc: "If you die at night, you are woken to choose a player: you learn their character"));
-            townsfolks.Add(new("Sage", desc: "If the Demon kills you, you learn that it is 1 of 2 players"));
-            townsfolks.Add(new("Sailor", desc: "Each night, choose an alive player: either you or they are drunk until dusk. You can't die"));
-            townsfolks.Add(new("Savant", desc: "Each day, you may visit the Storyteller to learn 2 things in private: 1 is true & 1 is false"));
-            townsfolks.Add(new("Seamstress", desc: "Once per game, at night, choose 2 players (not yourself): you learn if they are the same alignment"));
-            townsfolks.Add(new("Shugenja", desc: "You start knowing if your closest evil player is clockwise or anti-clockwise. If equidistant, this info is arbitrary"));
-            townsfolks.Add(new("Slayer", desc: "Once per game, during the day, publicly choose a player: if they are the Demon, they die"));
-            townsfolks.Add(new("Snake Charmer", desc: "Each night, choose an alive player: a chosen Demon swaps characters & alignments with you & is then poisoned"));
-            townsfolks.Add(new("Soldier", desc: "You are safe from the Demon"));
-            townsfolks.Add(new("Steward", desc: "You start knowing 1 good player"));
-            townsfolks.Add(new("Tea Lady", desc: "If both your alive neighbors are good, they can't die"));
-            townsfolks.Add(new("Town Crier", desc: "Each night (except the first), you learn if a Minion nominated today"));
-            townsfolks.Add(new("Undertaker", desc: "Each night (except the first), you learn which character died by execution today"));
-            townsfolks.Add(new("Village Idiot", rule: true, desc: "Each night, choose a player: you learn their alignment\r[+0 to +2 Village Idiots. 1 of the extras is drunk]"));
-            townsfolks.Add(new("Virgin", desc: "The 1st time you are nominated, if the nominator is a Townsfolk, they are executed immediately"));
-            townsfolks.Add(new("Washerwoman", desc: "You start knowing that 1 of 2 players is a particular Townsfolk"));
+            townsfolks.Add(new("Acrobat", desc: "Each night\\*, choose a player: if they are or become drunk or poisoned tonight, you die", url: "b/b5/Icon_acrobat"));
+            townsfolks.Add(new("Alchemist", desc: "You have a Minion ability. When using this, the Storyteller may prompt you to choose differently", url: "5/54/Icon_alchemist"));
+            townsfolks.Add(new("Alsaahir", desc: "Each day, if you publicly guess which players are Minion(s) and which are Demon(s), good wins", url: "8/8e/Icon_alsaahir"));
+            townsfolks.Add(new("Amnesiac", desc: "You do not know what your ability is. Each day, privately guess what it is: you learn how accurate you are", url: "2/26/Icon_amnesiac"));
+            townsfolks.Add(new("Artist", desc: "Once per game, during the day, privately ask the Storyteller any yes/no question", url: "1/1a/Icon_artist"));
+            townsfolks.Add(new("Atheist", rule: true, desc: "The Storyteller can break the game rules, and if executed, good wins, even if you are dead\r[No evil characters]", url: "4/43/Icon_atheist"));
+            townsfolks.Add(new("Balloonist", addingTypes: new(outsiders: new(0, 1)), desc: "Each night, you learn a player of a different character type than last night\r[+0 or +1 Outsider]", url: "c/cb/Icon_balloonist"));
+            townsfolks.Add(new("Banshee", desc: "If the Demon kills you, all players learn this. From now on, you may nominate twice per day and vote twice per nomination", url: "6/63/Icon_banshee"));
+            townsfolks.Add(new("Bounty Hunter", desc: "You start knowing 1 evil player. If the player you know dies, you learn another evil player tonight\r[1 Townsfolk is evil]", url: "5/5b/Icon_bountyhunter"));
+            townsfolks.Add(new("Cannibal", desc: "You have the ability of the recently killed executee. If they are evil, you are poisoned until a good player dies by execution", url: "8/8e/Icon_cannibal"));
+            townsfolks.Add(new("Chambermaid", desc: "Each night, choose 2 alive players (not yourself): you learn how many woke tonight due to their ability", url: "8/87/Icon_chambermaid"));
+            townsfolks.Add(new("Chef", desc: "You start knowing how many pairs of evil players there are", url: "d/d5/Icon_chef"));
+            townsfolks.Add(new("Choirboy", addingCharacters: ["King"], desc: "If the Demon kills the King, you learn which player is the Demon\r[+the King]", url: "d/d9/Icon_choirboy"));
+            townsfolks.Add(new("Clockmaker", desc: "You start knowing how many steps from the Demon to its nearest Minion", url: "3/3d/Icon_clockmaker"));
+            townsfolks.Add(new("Courtier", desc: "Once per game, at night, choose a character: they are drunk for 3 nights & 3 days", url: "e/e0/Icon_courtier"));
+            townsfolks.Add(new("Cult Leader", desc: "Each night, you become the alignment of an alive neighbor. If all good players choose to join your cult, your team wins", url: "6/6c/Icon_cultleader"));
+            townsfolks.Add(new("Dreamer", desc: "Each night, choose a player (not yourself or Travellers): you learn 1 good & 1 evil character, 1 of which is correct", url: "f/f2/Icon_dreamer"));
+            townsfolks.Add(new("Empath", desc: "Each night, you learn how many of your 2 alive neighbors are evil", url: "1/13/Icon_empath"));
+            townsfolks.Add(new("Engineer", removingCharacters: ["Legion"], desc: "Once per game, at night, choose which Minions or which Demon is in play", url: "b/b9/Icon_engineer"));
+            townsfolks.Add(new("Exorcist", desc: "Each night\\*, choose a player (different to last night): the Demon, if chosen, learns who you are then doesn't wake tonight", url: "c/c2/Icon_exorcist"));
+            townsfolks.Add(new("Farmer", desc: "When you die at night, an alive good player becomes a Farmer", url: "f/fe/Icon_farmer"));
+            townsfolks.Add(new("Fisherman", desc: "Once per game, during the day, visit the Storyteller for some advice to help your team win", url: "1/19/Icon_fisherman"));
+            townsfolks.Add(new("Flowergirl", desc: "Each night\\*, you learn if a Demon voted today", url: "a/ac/Icon_flowergirl"));
+            townsfolks.Add(new("Fool", desc: "The 1st time you die, you don't", url: "d/d9/Icon_fool"));
+            townsfolks.Add(new("Fortune Teller", desc: "Each night, choose 2 players: you learn if either is a Demon. There is a good player that registers as a Demon to you", url: "9/97/Icon_fortuneteller"));
+            townsfolks.Add(new("Gambler", desc: "Each night\\*, choose a player & guess their character: if you guess wrong, you die", url: "f/fd/Icon_gambler"));
+            townsfolks.Add(new("General", desc: "Each night, you learn which alignment the Storyteller believes is winning: good, evil, or neither", url: "9/99/Icon_general"));
+            townsfolks.Add(new("Gossip", desc: "Each day, you may make a public statement. Tonight, if it was true, a player dies", url: "c/c7/Icon_gossip"));
+            townsfolks.Add(new("Grandmother", desc: "You start knowing a good player & their character. If the Demon kills them, you die too", url: "2/26/Icon_grandmother"));
+            townsfolks.Add(new("High Priestess", desc: "Each night, learn which player the Storyteller believes you should talk to most", url: "6/63/Icon_highpriestess"));
+            townsfolks.Add(new("Huntsman", addingCharacters: ["Damsel"], desc: "Once per game, at night, choose a living player: the Damsel, if chosen, becomes a not-in-play Townsfolk\r[+Damsel]", url: "a/a1/Icon_huntsman"));
+            townsfolks.Add(new("Innkeeper", desc: "Each night\\*, choose 2 players: they can't die tonight, but 1 is drunk until dusk", url: "0/0c/Icon_innkeeper"));
+            townsfolks.Add(new("Investigator", desc: "You start knowing that 1 of 2 players is a particular Minion", url: "a/ad/Icon_investigator"));
+            townsfolks.Add(new("Juggler", desc: "On your 1st day, publicly guess up to 5 players' characters. That night, you learn how many you got correct", url: "4/42/Icon_juggler"));
+            townsfolks.Add(new("King", desc: "Each night, if the dead equal or outnumber the living, you learn 1 alive character. The Demon knows you are the King", url: "d/dc/Icon_king"));
+            townsfolks.Add(new("Knight", desc: "You start knowing 2 players that are not the Demon", url: "8/8e/Icon_knight"));
+            townsfolks.Add(new("Librarian", desc: "You start knowing that 1 of 2 players is a particular Outsider (Or that zero are in play)", url: "e/e0/Icon_librarian"));
+            townsfolks.Add(new("Lycanthrope", desc: "Each night\\*, choose an alive player. If good, they die & the Demon doesn’t kill tonight. One good player registers as evil", url: "9/92/Icon_lycanthrope"));
+            townsfolks.Add(new("Magician", desc: "The Demon thinks you are a Minion. Minions think you are a Demon", url: "9/93/Icon_magician"));
+            townsfolks.Add(new("Mathematician", desc: "Each night, you learn how many players' abilities worked abnormally (since dawn) due to another character's ability", url: "f/f1/Icon_mathematician"));
+            townsfolks.Add(new("Mayor", desc: "If only 3 players live & no execution occurs, your team wins. If you die at night, another player might die instead", url: "a/a1/Icon_mayor"));
+            townsfolks.Add(new("Minstrel", desc: "When a Minion dies by execution, all other players (except Travellers) are drunk until dusk tomorrow", url: "2/24/Icon_minstrel"));
+            townsfolks.Add(new("Monk", desc: "Each night\\*, choose a player (not yourself): they are safe from the Demon tonight", url: "7/7c/Icon_monk"));
+            townsfolks.Add(new("Nightwatchman", desc: "Once per game, at night, choose a player: they learn you are the Nightwatchman", url: "f/f0/Icon_nightwatchman"));
+            townsfolks.Add(new("Noble", desc: "You start knowing 3 players, 1 and only 1 of which is evil", url: "c/cc/Icon_noble"));
+            townsfolks.Add(new("Oracle", desc: "Each night\\*, you learn how many dead players are evil", url: "b/bb/Icon_oracle"));
+            townsfolks.Add(new("Pacifist", desc: "Executed good players might not die", url: "5/5d/Icon_pacifist"));
+            townsfolks.Add(new("Philosopher", desc: "Once per game, at night, choose a good character: gain that ability. If this character is in play, they are drunk", url: "5/5d/Icon_philosopher"));
+            townsfolks.Add(new("Pixie", desc: "You start knowing 1 in-play Townsfolk. If you were mad that you were this character, you gain their ability when they die", url: "d/d5/Icon_pixie"));
+            townsfolks.Add(new("Poppy Grower", desc: "Minions & Demons do not know each other. If you die, they learn who each other are that night", url: "9/91/Icon_poppygrower"));
+            townsfolks.Add(new("Preacher", desc: "Each night, choose a player: a Minion, if chosen, learns this. All chosen Minions have no ability", url: "8/82/Icon_preacher"));
+            townsfolks.Add(new("Princess", desc: "On your 1st day, if you nominated & executed a player, the Demon doesn’t kill tonight", url: "3/36/Icon_princess"));
+            townsfolks.Add(new("Professor", desc: "Once per game, at night\\*, choose a dead player: if they are a Townsfolk, they are resurrected", url: "6/65/Icon_professor"));
+            townsfolks.Add(new("Ravenkeeper", desc: "If you die at night, you are woken to choose a player: you learn their character", url: "e/ef/Icon_ravenkeeper"));
+            townsfolks.Add(new("Sage", desc: "If the Demon kills you, you learn that it is 1 of 2 players", url: "a/a0/Icon_sage"));
+            townsfolks.Add(new("Sailor", desc: "Each night, choose an alive player: either you or they are drunk until dusk. You can't die", url: "1/16/Icon_sailor"));
+            townsfolks.Add(new("Savant", desc: "Each day, you may visit the Storyteller to learn 2 things in private: 1 is true & 1 is false", url: "d/d5/Icon_savant"));
+            townsfolks.Add(new("Seamstress", desc: "Once per game, at night, choose 2 players (not yourself): you learn if they are the same alignment", url: "5/53/Icon_seamstress"));
+            townsfolks.Add(new("Shugenja", desc: "You start knowing if your closest evil player is clockwise or anti-clockwise. If equidistant, this info is arbitrary", url: "1/11/Icon_shugenja"));
+            townsfolks.Add(new("Slayer", desc: "Once per game, during the day, publicly choose a player: if they are the Demon, they die", url: "d/d3/Icon_slayer"));
+            townsfolks.Add(new("Snake Charmer", desc: "Each night, choose an alive player: a chosen Demon swaps characters & alignments with you & is then poisoned", url: "0/08/Icon_snakecharmer"));
+            townsfolks.Add(new("Soldier", desc: "You are safe from the Demon", url: "c/c3/Icon_soldier"));
+            townsfolks.Add(new("Steward", desc: "You start knowing 1 good player", url: "f/fe/Icon_steward"));
+            townsfolks.Add(new("Tea Lady", desc: "If both your alive neighbors are good, they can't die", url: "1/16/Icon_tealady"));
+            townsfolks.Add(new("Town Crier", desc: "Each night\\*, you learn if a Minion nominated today", url: "e/ef/Icon_towncrier"));
+            townsfolks.Add(new("Undertaker", desc: "Each night\\*, you learn which character died by execution today", url: "0/05/Icon_undertaker"));
+            townsfolks.Add(new("Village Idiot", rule: true, desc: "Each night, choose a player: you learn their alignment\r[+0 to +2 Village Idiots. 1 of the extras is drunk]", url: "d/da/Icon_villageidiot"));
+            townsfolks.Add(new("Virgin", desc: "The 1st time you are nominated, if the nominator is a Townsfolk, they are executed immediately", url: "d/d3/Icon_virgin"));
+            townsfolks.Add(new("Washerwoman", desc: "You start knowing that 1 of 2 players is a particular Townsfolk", url: "8/85/Icon_washerwoman"));
             Dictionary<string, Token> newDict = [];
             for (int i = 0; i < townsfolks.Count; i++)
             {
@@ -1147,7 +1552,7 @@ namespace DeBOTCBot
             }
             return result;
         }
-        public static bool TokenExists(string checkingToken, out string exactToken)
+        public bool TokenExists(string checkingToken, out string exactToken)
         {
             exactToken = string.Empty;
             bool result = false;
@@ -1163,6 +1568,30 @@ namespace DeBOTCBot
                 {
                     exactToken = tokenNames[i];
                     break;
+                }
+            }
+            if (!result)
+            {
+                for (int i = 0; i < types.Length; i++)
+                {
+                    if (customTokens[types[i]].Count == 0)
+                    {
+                        continue;
+                    }
+                    tokenNames = [..customTokens[types[i]].Keys];
+                    for (int j = 0; j < tokenNames.Count; j++)
+                    {
+                        result = checkingToken.AreSimilar(tokenNames[j]);
+                        if (result)
+                        {
+                            exactToken = tokenNames[j];
+                            break;
+                        }
+                    }
+                    if (result)
+                    {
+                        break;
+                    }
                 }
             }
             return result;

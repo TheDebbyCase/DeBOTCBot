@@ -1,9 +1,11 @@
 ﻿using System.Text.Json;
+using System.Text.Json.Nodes;
 namespace DeBOTCBot
 {
     public static class Serialization
     {
         internal const string infoFilePath = "D:\\Stuff\\Discord\\Bot Server Info";
+        public static readonly JsonSerializerOptions options = new() { IncludeFields = true, DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
         public static async Task ResetDebugLog()
         {
             string filePath = $"{infoFilePath}\\Output.log";
@@ -32,7 +34,7 @@ namespace DeBOTCBot
             try
             {
                 file = new(filePath, FileMode.Create);
-                await JsonSerializer.SerializeAsync(file, objectToWrite);
+                await JsonSerializer.SerializeAsync(file, objectToWrite, options);
             }
             catch (Exception exception)
             {
@@ -53,7 +55,7 @@ namespace DeBOTCBot
             try
             {
                 file = new(filePath, FileMode.Open);
-                return await JsonSerializer.DeserializeAsync<T>(file);
+                return await JsonSerializer.DeserializeAsync<T>(file, options);
             }
             catch (Exception exception)
             {
@@ -68,6 +70,22 @@ namespace DeBOTCBot
                     await file.DisposeAsync();
                 }
             }
+        }
+        public static string WriteScriptJSON(string name, string[] tokens, string author = null, string logo = null, bool hideTitle = false, string background = null, string almanac = null, string[] bootlegger = null, string[] firstOrder = null, string[] otherOrder = null, CustomScriptToken[] customTokens = null)
+        {
+            JsonArray array = [JsonSerializer.SerializeToNode(ScriptDetails.Create(name, author, logo, hideTitle, background, almanac, bootlegger, firstOrder, otherOrder), options)];
+            if (customTokens != null)
+            {
+                for (int i = 0; i < customTokens.Length; i++)
+                {
+                    array.Add(JsonSerializer.SerializeToNode(customTokens[i], options));
+                }
+            }
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                array.Add(JsonSerializer.SerializeToNode(ScriptToken.Create(BOTCCharacters.TokenToId(tokens[i])), options));
+            }
+            return array.ToJsonString(new() { WriteIndented = true });
         }
     }
 }

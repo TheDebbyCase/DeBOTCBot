@@ -14,7 +14,8 @@ using DSharpPlus.Commands.Trees;
 using System.Reflection;
 using DSharpPlus.Commands.Processors.SlashCommands.ArgumentModifiers;
 using System.Text.Json.Serialization;
-using System.Linq;
+using System.Text.Json;
+using System.Text;
 namespace DeBOTCBot
 {
     public enum LogType
@@ -26,15 +27,20 @@ namespace DeBOTCBot
     public class ServerSaveInfo
     {
         public ServerSaveInfo() { }
+        [JsonConstructor]
+        public ServerSaveInfo(Dictionary<string, ScriptInfo> botcScripts, Dictionary<string, CustomToken> customTokens)
+        {
+            this.botcScripts = botcScripts;
+            this.customTokens = customTokens;
+        }
         public ServerSaveInfo(ServerInfo info)
         {
             botcScripts = info.botcGame.scripts;
-            Dictionary<string, CustomToken>[] newCustoms = [..info.botcGame.customTokens.Values];
-            customTokens = customTokens.Merge(newCustoms);
+            customTokens = new Dictionary<string, CustomToken>().Merge([..info.botcGame.customTokens.Values]);
         }
-        [JsonPropertyName("Scripts")]
+        [JsonPropertyName("scripts")]
         public Dictionary<string, ScriptInfo> botcScripts = default;
-        [JsonPropertyName("Custom Tokens")]
+        [JsonPropertyName("custom")]
         public Dictionary<string, CustomToken> customTokens = default;
     }
     public class ServerInfo(DiscordGuild guild)
@@ -72,6 +78,10 @@ namespace DeBOTCBot
         }
         public static async Task BotLog(string contents, ConsoleColor overrideColour = ConsoleColor.Gray, LogType type = LogType.Info)
         {
+            if (type == LogType.Error)
+            {
+                overrideColour = ConsoleColor.Red;
+            }
             if (type != LogType.Surpressed)
             {
                 string[] splitLines = contents.Split("\n");
@@ -95,10 +105,14 @@ namespace DeBOTCBot
                 await BotLog($"Surpressed {exceptionName}", type: LogType.Surpressed);
                 return;
             }
-            await BotLog($"{exception.GetType()}, {exception.Message}\n{exception.StackTrace}", ConsoleColor.Red, LogType.Error);
+            await BotLog($"{exception.GetType()}, {exception.Message}\n{exception.StackTrace}", type: LogType.Error);
         }
         public async Task Log(string contents, ConsoleColor overrideColour = ConsoleColor.Gray, LogType type = LogType.Info)
         {
+            if (type == LogType.Error)
+            {
+                overrideColour = ConsoleColor.Red;
+            }
             if (type != LogType.Surpressed)
             {
                 string serverString = $"{server.Name}: ";
@@ -123,7 +137,7 @@ namespace DeBOTCBot
                 await Log($"Surpressed {exceptionName}", type: LogType.Surpressed);
                 return;
             }
-            await Log($"{exception.GetType()}, {exception.Message}\n{exception.StackTrace}", ConsoleColor.Red, LogType.Error);
+            await Log($"{exception.GetType()}, {exception.Message}\n{exception.StackTrace}", type: LogType.Error);
         }
         public async Task<ulong> NewMessage(DiscordChannel channel, DiscordMessageBuilder builder)
         {
@@ -549,20 +563,153 @@ namespace DeBOTCBot
             }
         }
         [Command("test")]
-        public static async Task BOTCTestCommand(SlashCommandContext context)
+        public static async Task BOTCTestCommand(SlashCommandContext context, string raw)
         {
             ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
             await context.DeferResponseAsync(true);
             try
             {
-                DiscordModalBuilder modal = new DiscordModalBuilder()
-                    .AddTextDisplay("Character to Add")
-                    .AddTextInput(new DiscordTextInputComponent() { }, "deB_BOTCCharacterInput");
-                await context.RespondWithModalAsync(modal);
+                JsonElement json = await JsonSerializer.DeserializeAsync<JsonElement>(new MemoryStream(Encoding.UTF8.GetBytes(raw)));
+                JsonElement[] jsonParts = [..json.EnumerateArray()];
+                List<string> tokens = [];
+                ScriptJSONInfo newScriptJSON = null;
+                List<ScriptJSONCustomToken> custom = [];
+                foreach (JsonElement part in jsonParts)
+                {
+                    if (part.TryGetProperty("id", out JsonElement idElement))
+                    {
+                        string id = idElement.GetString();
+                        if (id == "_meta")
+                        {
+                            if (part.TryGetProperty("name", out JsonElement name))
+                            {
+                                string author = part.GetPropertyString("author");
+                                string logo = part.GetPropertyString("logo");
+                                bool hideTitle = part.GetPropertyBool("hideTitle");
+                                string background = part.GetPropertyString("background");
+                                string almanac = part.GetPropertyString("almanac");
+                                string[] bootlegger = part.GetPropertyStringArray("bootlegger");
+                                string[] firstNight = part.GetPropertyStringArray("firstNight");
+                                string[] otherNight = part.GetPropertyStringArray("otherNight");
+                                newScriptJSON = ScriptJSONInfo.Create(name.GetString(), author, logo, hideTitle, background, almanac, bootlegger, firstNight, otherNight);
+                            }
+                        }
+                        else if (part.TryGetProperty("name", out JsonElement name))
+                        {
+                            CharacterType type;
+                            try
+                            {
+                                type = Enum.Parse<CharacterType>(part.GetPropertyString("team"), true);
+                            }
+                            catch
+                            {
+                                continue;
+                            }
+                            string ability = part.GetPropertyString("ability");
+                            if (ability == null)
+                            {
+                                continue;
+                            }
+                            List<Jinx> jinxes = [];
+                            Nullable<JsonElement> jsonJinxes = part.GetPropertyOrNull("jinxes");
+                            if (jsonJinxes.HasValue)
+                            {
+                                JsonElement[] jsonJinxArray = [..jsonJinxes.Value.EnumerateArray()];
+                                foreach (JsonElement jinxElement in jsonJinxArray)
+                                {
+                                    string jinxID = jinxElement.GetPropertyString("id");
+                                    string jinxReason = jinxElement.GetPropertyString("reason");
+                                    if (jinxID == null || jinxReason == null)
+                                    {
+                                        continue;
+                                    }
+                                    jinxes.Add(Jinx.Create(jinxID, jinxReason));
+                                }
+                            }
+                            List<CharacterIntegration> integrations = [];
+                            Nullable<JsonElement> jsonIntegrations = part.GetPropertyOrNull("special");
+                            if (jsonIntegrations.HasValue)
+                            {
+                                JsonElement[] jsonSpecialArray = [..jsonIntegrations.Value.EnumerateArray()];
+                                foreach (JsonElement specialElement in jsonSpecialArray)
+                                {
+                                    SpecialAbilityName abilityName;
+                                    SpecialAbilityType abilityType;
+                                    try
+                                    {
+                                        abilityName = Enum.Parse<SpecialAbilityName>(specialElement.GetPropertyString("name"));
+                                        abilityType = Enum.Parse<SpecialAbilityType>(specialElement.GetPropertyString("type"));
+                                    }
+                                    catch
+                                    {
+                                        continue;
+                                    }
+                                    object value = specialElement.GetPropertyString("value");
+                                    if (int.TryParse((string)value, out int integer))
+                                    {
+                                        value = integer;
+                                    }
+                                    GameTime time;
+                                    try
+                                    {
+                                        time = Enum.Parse<GameTime>(specialElement.GetPropertyString("time"));
+                                    }
+                                    catch
+                                    {
+                                        time = GameTime.none;
+                                    }
+                                    GlobalAbility global;
+                                    try
+                                    {
+                                        global = Enum.Parse<GlobalAbility>(specialElement.GetPropertyString("global"));
+                                    }
+                                    catch
+                                    {
+                                        global = GlobalAbility.none;
+                                    }
+                                    integrations.Add(CharacterIntegration.Create(abilityName, abilityType, value, time, global));
+                                }
+                            }
+                            string[] images = part.GetPropertyStringArray("image");
+                            string[] reminders = part.GetPropertyStringArray("reminders");
+                            string[] remindersGlobal = part.GetPropertyStringArray("remindersGlobal");
+                            custom.Add(ScriptJSONCustomToken.Create(id, name.GetString(), type, ability, images, part.GetPropertyString("edition"), part.GetPropertyString("flavor"), part.GetPropertyInt("firstNight"), part.GetPropertyString("firstNightReminder"), part.GetPropertyInt("otherNight"), part.GetPropertyString("otherNightReminder"), reminders, remindersGlobal, part.GetPropertyBool("setup"), jinxes, integrations));
+                        }
+                        else
+                        {
+                            tokens.Add(id);
+                        }
+                    }
+                }
+                if (newScriptJSON == null)
+                {
+                    throw new JsonException("Could not find script data");
+                }
+                List<CustomToken> customTokens = [];
+                foreach (ScriptJSONCustomToken token in custom)
+                {
+                    try
+                    {
+                        CustomToken newToken = CustomToken.Create(token);
+                        CharacterType type = Enum.Parse<CharacterType>(token.team);
+                        info.botcGame.customTokens[type].TryAdd(token.name, newToken);
+                        customTokens.Add(newToken);
+                    }
+                    catch
+                    {
+                        await info.Log($"Could not add custom character \"{token.name}\"", type: LogType.Error);
+                    }
+                }
+                if (!info.botcGame.scripts.TryAdd(newScriptJSON.name, ScriptInfo.Create(info, newScriptJSON, tokens, customTokens)))
+                {
+                    throw new JsonException("Could not add new script!");
+                }
+                await context.RespondRegistered(info, $"Successfully added new script!");
             }
             catch (Exception exception)
             {
                 await info.Log(exception);
+                await context.RespondRegistered(info, $"Failed to add new script!");
             }
         }
     }
@@ -942,442 +1089,6 @@ namespace DeBOTCBot
                     await info.Log(exception);
                 }
             }
-            [Command("new")]
-            [Description("Add a new BOTC script")]
-            [RequirePermissions(DiscordPermission.ManageChannels)]
-            public static async Task BOTCScriptAddCommand(SlashCommandContext context, [Description("The name of the new script")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script, [Description("Tokens to add to the script (Separated by \",\")")] string tokens, string author = "Anonymous")
-            {
-                ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                await info.Log($"Adding new script with name: \"{script}\"");
-                await context.DeferResponseAsync(true);
-                string response;
-                bool split = false;
-                int halfway = -1;
-                try
-                {
-                    if (!info.botcGame.ScriptExists(script, out string correctedScript))
-                    {
-                        response = $"# {script}";
-                        if (author != string.Empty)
-                        {
-                            response += $" *by {author}*";
-                        }
-                        response += $":\r## - Tokens\r";
-                        string[] tokensArray = tokens.Split(", ");
-                        int loopHalf = (int)MathF.Floor(tokensArray.Length / 2f) - 1;
-                        List<string> tokensToAdd = [];
-                        for (int i = 0; i < tokensArray.Length; i++)
-                        {
-                            if (info.botcGame.TokenExists(tokensArray[i], out string newToken) && !tokensToAdd.Contains(newToken))
-                            {
-                                response += $"  - {newToken}\r";
-                                tokensToAdd.Add(newToken);
-                            }
-                            if (i == loopHalf)
-                            {
-                                halfway = response.Length;
-                            }
-                        }
-                        info.botcGame.scripts.Add(script, new ScriptInfo(info, [..tokensToAdd], name: script, author: author));
-                        await DeBOTCBot.SaveServerInfo(info);
-                        split = response.Length > 2000;
-                    }
-                    else
-                    {
-                        response = $"Script: \"{correctedScript}\" already exists!";
-                        await info.Log(response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    response = $"Something went wrong while adding script: \"{script}\"!";
-                    await info.Log(exception);
-                }
-                try
-                {
-                    if (split && halfway > -1)
-                    {
-                        await context.RespondRegistered(info, response[..halfway]);
-                        await context.FollowupRegistered(info, response[halfway..], true);
-                    }
-                    else
-                    {
-                        await context.RespondRegistered(info, response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
-                }
-            }
-            [Command("edit")]
-            [Description("Edit the specified BOTC script")]
-            [RequirePermissions(DiscordPermission.ManageChannels)]
-            public static async Task BOTCScriptEditCommand(SlashCommandContext context, [Description("The existing script to edit")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script, [Description("Tokens to add to the script (Separated by \",\")")] string add = null, [Description("Tokens to remove from the script (Separated by \",\")")] string remove = null)
-            {
-                ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                await info.Log($"Editing script with name: \"{script}\"");
-                await context.DeferResponseAsync(true);
-                string response;
-                bool split = false;
-                int halfway = -1;
-                try
-                {
-                    if (info.botcGame.ScriptExists(script, out string correctedScript))
-                    {
-                        response = $"# {correctedScript}\r";
-                        List<string> tokensToAdd = [];
-                        if (add != null)
-                        {
-                            string[] toAddArray = add.Split(",");
-                            if (toAddArray.Length > 0)
-                            {
-                                CharacterType[] characterTypes = Enum.GetValues<CharacterType>();
-                                response += "\r## - Adding:\r";
-                                for (int i = 0; i < toAddArray.Length; i++)
-                                {
-                                    if (!info.botcGame.TokenExists(toAddArray[i], out string newToken))
-                                    {
-                                        continue;
-                                    }
-                                    bool check = false;
-                                    for (int j = 0; j < 4; j++)
-                                    {
-                                        check = !info.botcGame.scripts[correctedScript].tokens[characterTypes[j]].ContainsKey(newToken);
-                                        if (check)
-                                        {
-                                            break;
-                                        }
-                                    }
-                                    if (check && !tokensToAdd.Contains(newToken))
-                                    {
-                                        response += $"  - {newToken}\r";
-                                        tokensToAdd.Add(newToken);
-                                    }
-                                }
-                            }
-                        }
-                        halfway = response.Length;
-                        List<string> tokensToRemove = [];
-                        if (remove != null)
-                        {
-                            string[] toRemoveArray = remove.Split(",");
-                            if (toRemoveArray.Length > 0)
-                            {
-                                response += "\r## - Removing:\r";
-                                for (int i = 0; i < toRemoveArray.Length; i++)
-                                {
-                                    if (!info.botcGame.TokenExists(toRemoveArray[i], out string newToken))
-                                    {
-                                        continue;
-                                    }
-                                    bool check = false;
-                                    for (int j = 0; j < BOTCCharacters.types.Length; j++)
-                                    {
-                                        check = !info.botcGame.scripts[correctedScript].tokens[BOTCCharacters.types[j]].ContainsKey(newToken);
-                                        if (check)
-                                        {
-                                            break;
-                                        }
-                                    }
-                                    if (check && !tokensToRemove.Contains(newToken))
-                                    {
-                                        response += $"  - {newToken}\r";
-                                        tokensToRemove.Add(newToken);
-                                    }
-                                }
-                            }
-                        }
-                        List<string> finalTokens = [..info.botcGame.scripts[correctedScript].AllTokens.Keys];
-                        finalTokens.AddRange(tokensToAdd);
-                        finalTokens.RemoveAll(tokensToRemove.Contains);
-                        info.botcGame.scripts[correctedScript].OverrideTokens([..finalTokens]);
-                        await DeBOTCBot.SaveServerInfo(info);
-                        split = response.Length > 2000;
-                    }
-                    else
-                    {
-                        response = $"Script: \"{script}\" could not be found!";
-                        await info.Log(response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    response = $"Something went wrong while editing script: \"{script}\"!";
-                    await info.Log(exception);
-                }
-                try
-                {
-                    if (split && halfway > -1)
-                    {
-                        await context.RespondRegistered(info, response[..halfway]);
-                        await context.FollowupRegistered(info, response[halfway..], true);
-                    }
-                    else
-                    {
-                        await context.RespondRegistered(info, response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
-                }
-            }
-            [Command("remove")]
-            [Description("Remove a specified BOTC script")]
-            [RequirePermissions(DiscordPermission.ManageChannels)]
-            public static async Task BOTCScriptRemoveCommand(SlashCommandContext context, [Description("The existing script to remove")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script)
-            {
-                ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                await info.Log($"Removing script with name: \"{script}\"");
-                string response;
-                await context.DeferResponseAsync(true);
-                try
-                {
-                    if (info.botcGame.ScriptExists(script, out string correctedScript))
-                    {
-                        info.botcGame.scripts.Remove(correctedScript);
-                        response = $"Removed script: \"{correctedScript}\"";
-                        await DeBOTCBot.SaveServerInfo(info);
-                    }
-                    else
-                    {
-                        response = $"Script: \"{script}\" could not be found!";
-                        await info.Log(response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    response = $"Something went wrong while removing script: \"{script}\"!";
-                    await info.Log(exception);
-                }
-                try
-                {
-                    await context.RespondRegistered(info, response);
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
-                }
-            }
-            [Command("night")]
-            [Description("Show the night order for a specific script")]
-            public static async Task BOTCScriptOrderCommand(SlashCommandContext context, [Description("The script to see the night order of")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script)
-            {
-                ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                await info.Log($"Displaying night order of script with name: \"{script}\"");
-                await context.DeferResponseAsync(true);
-                string response;
-                bool split = false;
-                int halfway = -1;
-                try
-                {
-                    if (info.botcGame.ScriptExists(script, out string correctedScript))
-                    {
-                        response = $"# {correctedScript}\r{DeBOTCBot.GenerateNightOrderMessage([..info.botcGame.scripts[correctedScript].AllTokens.Keys], out split, out halfway)}";
-                    }
-                    else
-                    {
-                        response = $"Script: \"{script}\" could not be found!";
-                        await info.Log(response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    response = $"Something went wrong while displaying the night order of script: \"{script}\"!";
-                    await info.Log(exception);
-                }
-                try
-                {
-                    if (split && halfway > -1)
-                    {
-                        await context.RespondRegistered(info, response[..halfway]);
-                        await context.FollowupRegistered(info, response[halfway..]);
-                    }
-                    else
-                    {
-                        await context.RespondRegistered(info, response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
-                }
-            }
-            [Command("roll")]
-            [Description("Roll a grimoire")]
-            public static async Task BOTCScriptRollCommand(SlashCommandContext context, [Description("The script to use for this roll")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script, [Description("The number of players to roll for (5 - 15 inclusive)")] int players)
-            {
-                ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                await info.Log($"Rolling a grimoire using script with name: \"{script}\", and player count of {players}");
-                await context.DeferResponseAsync(true);
-                string response;
-                string responseNext = string.Empty;
-                bool split = false;
-                int halfway = -1;
-                try
-                {
-                    if (info.botcGame.ScriptExists(script, out string correctedScript))
-                    {
-                        string[] scriptTokens = [..info.botcGame.scripts[correctedScript].AllTokens.Keys];
-                        response = await Task.Run(() => DeBOTCBot.GenerateTokenMessage(info, scriptTokens, players));
-                        responseNext = await Task.Run(() => DeBOTCBot.GenerateNightOrderMessage(scriptTokens, out split, out halfway));
-                    }
-                    else
-                    {
-                        response = $"Script with name: \"{script}\" does not exist!";
-                        await info.Log(response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    response = $"Something went wrong while rolling a grimoire using script: \"{script}\" with player count: \"{players}\"! Are there enough of each token type for this number of players?";
-                    await info.Log(exception);
-                }
-                try
-                {
-                    await context.RespondRegistered(info, response);
-                    if (responseNext != string.Empty)
-                    {
-                        if (split && halfway > -1)
-                        {
-                            await context.FollowupRegistered(info, responseNext[..halfway], true);
-                            await context.FollowupRegistered(info, responseNext[halfway..], true);
-                        }
-                        else
-                        {
-                            await context.FollowupRegistered(info, responseNext, true);
-                        }
-                    }
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
-                }
-            }
-            [Command("default")]
-            [Description("Reset scripts to default")]
-            [RequirePermissions(DiscordPermission.ManageChannels)]
-            public static async Task BOTCScriptDefaultCommand(SlashCommandContext context, [Description("Are you sure?")] bool confirm = false)
-            {
-                ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                await info.Log($"Setting scripts to default");
-                await context.DeferResponseAsync(true);
-                string response;
-                try
-                {
-                    if (confirm)
-                    {
-                        info.botcGame.Initialize();
-                        response = "Set scripts to default";
-                    }
-                    else
-                    {
-                        response = "Confirm that you'd like to reset server info by setting \"confirm\" to \"true\"";
-                    }
-                }
-                catch (Exception exception)
-                {
-                    response = $"Something went wrong while setting scripts to default!";
-                    await info.Log(exception);
-                }
-                try
-                {
-                    await context.RespondRegistered(info, response);
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
-                }
-            }
-            //[Command("json")]
-            //[Description("Create a JSON file for a specific script")]
-            //public static async Task BOTCScriptJSONCommand(SlashCommandContext context, [Description("The author of this script")] string author, [Description("The script to create a JSON for")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script)
-            //{
-            //    ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-            //    await info.Log($"Creating JSON file for script with name: \"{script}\"");
-            //    string response;
-            //    string filePath = null;
-            //    FileStream file = null;
-            //    await context.DeferResponseAsync(true);
-            //    try
-            //    {
-            //        if (info.botcGame.ScriptExists(script, out string correctedScript))
-            //        {
-            //            response = $"Script JSON created!";
-            //            filePath = $"{Serialization.infoFilePath}\\{correctedScript.ValidFileName()} by {author.ValidFileName()}.json";
-            //            StreamWriter stream = File.CreateText(filePath);
-            //            await stream.WriteAsync(ScriptJSONPart.WriteScriptJSON(author, correctedScript, info.botcGame.scripts[correctedScript]));
-            //            stream.Close();
-            //            file = new(filePath, FileMode.Open);
-            //            await DeBOTCBot.SaveServerInfo(info);
-            //        }
-            //        else
-            //        {
-            //            response = $"Script: \"{script}\" could not be found!";
-            //            await info.Log(response);
-            //        }
-            //    }
-            //    catch (Exception exception)
-            //    {
-            //        response = $"Something went wrong while creating JSON for script: \"{script}\"!";
-            //        await info.Log(exception);
-            //    }
-            //    try
-            //    {
-            //        if (file == null)
-            //        {
-            //            await context.RespondRegistered(info, response);
-            //        }
-            //        else
-            //        {
-            //            await context.RespondRegistered(info, new DiscordMessageBuilder().WithContent(response).AddFile(file, AddFileOptions.None));
-            //        }
-            //    }
-            //    catch (Exception exception)
-            //    {
-            //        await info.Log(exception);
-            //    }
-            //    finally
-            //    {
-            //        if (file != null)
-            //        {
-            //            await file.DisposeAsync();
-            //        }
-            //        if (File.Exists(filePath))
-            //        {
-            //            File.Delete(filePath);
-            //        }
-            //    }
-            //}
-            //[Command("build")]
-            //[Description("Start building a script")]
-            //public static async Task BOTCScriptBuildCommand(SlashCommandContext context, [Description("The name of the script to make or edit")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script, [Description("Whether this script is intended for use in Teensyville games")] bool teensy = false)
-            //{
-            //    ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-            //    await info.Log($"Building script of name: \"{script}\"");
-            //    await context.DeferResponseAsync(true);
-            //    try
-            //    {
-            //        if (info.botcGame.ScriptExists(script, out string correctedScript))
-            //        {
-            //            await context.RespondRegistered(info, "Starting script builder...");
-            //            ulong message = await info.NewMessage(context.Channel, "Starting...");
-            //            ScriptBuilder builder = new(info, message, correctedScript, context.Member.Id);
-            //            info.scriptBuilders.Add(message, builder);
-            //            await info.messages[message].ModifyAsync(builder.GenerateBuilder());
-            //            await context.DeleteResponseAsync();
-            //        }
-            //        else
-            //        {
-            //            await context.RespondRegistered(info, $"Script with name \"{script}\" could not be found!");
-            //        }
-            //    }
-            //    catch (Exception exception)
-            //    {
-            //        await info.Log(exception);
-            //    }
-            //}
         }
     }
     public class DeBOTCBot
@@ -1535,22 +1246,18 @@ namespace DeBOTCBot
         public static async Task SaveServerInfo(ServerInfo info)
         {
             await info.Log("Saving server info");
-            ServerSaveInfo saveInfo = new(info);
-            await Task.Run(() => Serialization.WriteToFile($"{Serialization.infoFilePath}\\{info.server.Id}.json", saveInfo));
+            await Serialization.WriteToFile($"{Serialization.infoFilePath}\\{info.server.Id}.json", new ServerSaveInfo(info));
         }
         public static async Task ResetServerInfo(ServerInfo info)
         {
             await info.Log("Resetting server info");
             ServerInfo newInfo = new(info.server);
-            ServerSaveInfo saveInfo = new(newInfo);
-            await newInfo.FillSavedValues(saveInfo);
             activeServers[info.server.Id] = newInfo;
-            await Task.Run(() => Serialization.WriteToFile($"{Serialization.infoFilePath}\\{info.server.Id}.json", saveInfo));
+            await SaveServerInfo(newInfo);
         }
         public static async Task<ServerSaveInfo> GetSavedInfo(ulong id)
         {
-            ServerSaveInfo saveInfo = await Serialization.ReadFromFile<ServerSaveInfo>($"{Serialization.infoFilePath}\\{id}.json");
-            return saveInfo;
+            return await Serialization.ReadFromFile<ServerSaveInfo>($"{Serialization.infoFilePath}\\{id}.json");
         }
         public static async Task InitializeServer(DiscordGuild guild)
         {
@@ -1559,10 +1266,8 @@ namespace DeBOTCBot
                 ulong id = guild.Id;
                 ServerInfo info = new(guild);
                 ServerSaveInfo saveInfo = await GetSavedInfo(id);
-                if (saveInfo != null)
-                {
-                    await info.FillSavedValues(saveInfo);
-                }
+                saveInfo ??= new(info);
+                await info.FillSavedValues(saveInfo);
                 activeServers.Add(id, info);
             }
             catch (Exception exception)
@@ -1740,31 +1445,6 @@ namespace DeBOTCBot
                 }
             }
             activeServers.Clear();
-        }
-        public static string GenerateTokenMessage(ServerInfo info, string[] finalScript, int players)
-        {
-            bool playerCountChange = false;
-            string finalString = "# Tokens\r\r";
-            if (players < 5 || players > 15)
-            {
-                players = Math.Clamp(players, 5, 15);
-                playerCountChange = true;
-            }
-            List<Token> tokens = info.botcGame.RollTokens([..finalScript.Distinct()], players, out bool monsta);
-            if (monsta)
-            {
-                finalString += "**Demon**: Lil' Monsta\r";
-            }
-                string[] tokenNames = [..tokens.Select((x) => x.characterName)];
-                for (int i = 0; i < tokenNames.Length; i++)
-                {
-                    finalString += $"**{BOTCCharacters.allTokens[tokenNames[i]].characterType}**: {tokenNames[i]}\r";
-                }
-            if (playerCountChange)
-            {
-                finalString += "-# Player count was invalid and was clamped between 5 and 15!";
-            }
-            return finalString;
         }
         public static string GenerateNightOrderMessage(string[] scriptNames, out bool split, out int half)
         {

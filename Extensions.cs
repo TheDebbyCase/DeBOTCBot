@@ -2,6 +2,7 @@
 using DSharpPlus.Commands.Processors.SlashCommands;
 using DSharpPlus.Entities;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 namespace DeBOTCBot
 {
     public static class Extensions
@@ -140,9 +141,9 @@ namespace DeBOTCBot
         {
             return value.Length > min && value.Length <= max;
         }
-        public static T[] NullIfEmpty<T>(this T[] array)
+        public static IEnumerable<T> NullIfEmpty<T>(this IEnumerable<T> array)
         {
-            if (array is null || (array is not null && array.Length == 0))
+            if (array is null || (array is not null && !array.Any()))
             {
                 return null;
             }
@@ -150,32 +151,82 @@ namespace DeBOTCBot
         }
         public static string Truncate(this string value, int max)
         {
-            return new string(value.ToCharArray().Truncate(max));
+            if (value == null)
+            {
+                return value;
+            }
+            return new string([..(value as IEnumerable<char>).Truncate(max)]);
         }
-        public static T[] Trim<T>(this T[] array)
+        public static IEnumerable<T> Trim<T>(this IEnumerable<T> array)
         {
             if (array == null)
             {
                 return array;
             }
-            List<T> list = [];
-            for (int i = 0; i < array.Length; i++)
-            {
-                if (array[i] == null)
-                {
-                    continue;
-                }
-                list.Add(array[i]);
-            }
-            return list.ToArray().NullIfEmpty();
+            return array.Where((x) => x != null).NullIfEmpty();
         }
-        public static T[] Truncate<T>(this T[] array, int max)
+        public static IEnumerable<T> Truncate<T>(this IEnumerable<T> array, int max)
         {
-            if (array == null || (array != null && array.Length <= max))
+            if (array == null)
             {
                 return array;
             }
-            return array[..max];
+            int length = array.Count();
+            if (length <= max)
+            {
+                return array;
+            }
+            return array.SkipLast(length - max);
+        }
+        public static Nullable<JsonElement> GetPropertyOrNull(this JsonElement element, string id)
+        {
+            Nullable<JsonElement> result;
+            try
+            {
+                result = element.GetProperty(id);
+            }
+            catch
+            {
+                result = null;
+            }
+            return result;
+        }
+        public static string GetPropertyString(this JsonElement element, string id)
+        {
+            Nullable<JsonElement> property = element.GetPropertyOrNull(id);
+            if (property.HasValue)
+            {
+                return property.Value.GetString();
+            }
+            return null;
+        }
+        public static int GetPropertyInt(this JsonElement element, string id)
+        {
+            Nullable<JsonElement> property = element.GetPropertyOrNull(id);
+            if (property.HasValue)
+            {
+                return property.Value.GetInt32();
+            }
+            return -1;
+        }
+        public static bool GetPropertyBool(this JsonElement element, string id)
+        {
+            Nullable<JsonElement> property = element.GetPropertyOrNull(id);
+            if (property.HasValue)
+            {
+                return property.Value.GetBoolean();
+            }
+            return false;
+        }
+        public static string[] GetPropertyStringArray(this JsonElement element, string id)
+        {
+            Nullable<JsonElement> property = element.GetPropertyOrNull(id);
+            string[] propertyArray = null;
+            if (property.HasValue)
+            {
+                propertyArray = [..property.Value.EnumerateArray().Select((x) => x.GetString())];
+            }
+            return propertyArray;
         }
     }
 }

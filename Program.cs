@@ -1,1503 +1,651 @@
-﻿using DSharpPlus;
+﻿using DeBOTCBot.Builders;
+using DeBOTCBot.Commands;
+using DeBOTCBot.Game;
+using DeBOTCBot.Info;
+using DeBOTCBot.Serialization;
+using DeBOTCBot.Utilities;
+using DSharpPlus;
+using DSharpPlus.Commands;
+using DSharpPlus.Commands.ContextChecks;
+using DSharpPlus.Commands.Processors.SlashCommands;
+using DSharpPlus.Commands.Trees;
 using DSharpPlus.Entities;
 using DSharpPlus.EventArgs;
-using DSharpPlus.Net.Models;
 using DSharpPlus.Interactivity;
 using DSharpPlus.Interactivity.Extensions;
-using DSharpPlus.Commands;
-using DSharpPlus.Commands.Processors.SlashCommands;
-using System.ComponentModel;
-using DSharpPlus.Commands.ContextChecks;
-using DSharpPlus.Exceptions;
-using System.Diagnostics;
-using DSharpPlus.Commands.Trees;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using System.Collections.Concurrent;
+using System.Net;
 using System.Reflection;
-using DSharpPlus.Commands.Processors.SlashCommands.ArgumentModifiers;
-using System.Text.Json.Serialization;
-using System.Text.Json;
 using System.Text;
-namespace DeBOTCBot
+namespace DeBOTCBot;
+public static class DeBOTCBot
 {
-    public enum LogType
+    public const string Disclaimer = "This bot is not associated with the Blood on The Clocktower trademark or The Pandemonium Institute, please see the official website and patreon for official tools, information and to show support for the game\r[Blood on The Clocktower Website](https://bloodontheclocktower.com)\r[Blood on The Clocktower Patreon](https://www.patreon.com/botconline)\r-# All token art, description and design belongs to Steven Medway and The Pandemonium Institute";
+    public const DiscordIntents Intents = DiscordIntents.Guilds | DiscordIntents.GuildMessages | DiscordIntents.MessageContents;
+    internal static ulong? DebugId { get; private set; }
+    internal static ConcurrentDictionary<ulong, ServerInfo> Servers { get; } = [];
+    internal static ConcurrentQueue<DiscordMessage> DeleteQueue { get; } = [];
+    internal static DiscordClient Client { get; private set; }
+    internal static HttpClient AppHTTP { get; private set; }
+    internal static HttpClient ContentHTTP { get; private set; }
+    internal static MemoryCache Cache { get; private set; }
+    internal static PeriodicTimer LoopTimer { get; private set; }
+    internal static ILogger Logger { get; private set; }
+    private static async Task Main()
     {
-        Info,
-        Surpressed,
-        Error
-    }
-    public class ServerSaveInfo
-    {
-        public ServerSaveInfo() { }
-        [JsonConstructor]
-        public ServerSaveInfo(Dictionary<string, ScriptInfo> botcScripts, Dictionary<string, CustomToken> customTokens)
-        {
-            this.botcScripts = botcScripts;
-            this.customTokens = customTokens;
-        }
-        public ServerSaveInfo(ServerInfo info)
-        {
-            botcScripts = info.botcGame.scripts;
-            customTokens = new Dictionary<string, CustomToken>().Merge([..info.botcGame.customTokens.Values]);
-        }
-        [JsonPropertyName("scripts")]
-        public Dictionary<string, ScriptInfo> botcScripts = default;
-        [JsonPropertyName("custom")]
-        public Dictionary<string, CustomToken> customTokens = default;
-    }
-    public class ServerInfo(DiscordGuild guild)
-    {
-        public readonly static Type[] surpressedExceptions = [typeof(NotFoundException), typeof(OperationCanceledException), typeof(TaskCanceledException)];
-        public Dictionary<ulong, DiscordMessage> messages = [];
-        public Dictionary<ulong, DiscordChannel> channels = [];
-        public Dictionary<ulong, DiscordRole> roles = [];
-        public Dictionary<ulong, DiscordMember> members = [];
-        public bool hasInfo = false;
-        public DiscordGuild server = guild;
-        public BOTCCharacters botcGame = new();
-        public async Task Initialize()
-        {
-            await Destroy(true);
-            await DeBOTCBot.SaveServerInfo(DeBOTCBot.activeServers[server.Id]);
-            hasInfo = true;
-        }
-        public async Task FillSavedValues(ServerSaveInfo savedInfo)
-        {
-            await Task.Run(() =>
+        #if DEBUG
+            if (ulong.TryParse(Environment.GetEnvironmentVariable("DEBUG_ID"), out ulong id))
             {
-                botcGame.scripts = savedInfo.botcScripts;
-                botcGame.Initialize(this);
-                hasInfo = true;
-            });
-        }
-        public async Task Destroy(bool refresh = false)
-        {
-            if (!refresh)
-            {
-                await DeBOTCBot.SaveServerInfo(this);
+                DebugId = id;
             }
-            hasInfo = false;
-        }
-        public static async Task BotLog(string contents, ConsoleColor overrideColour = ConsoleColor.Gray, LogType type = LogType.Info)
+        #endif
+        await BOTCLoggerProvider.ResetOutputLog();
+        Logger = BOTCLoggerProvider.Instance.CreateLogger("Bot Log");
+        string token = await GetToken();
+        if (string.IsNullOrWhiteSpace(token))
         {
-            if (type == LogType.Error)
-            {
-                overrideColour = ConsoleColor.Red;
-            }
-            if (type != LogType.Surpressed)
-            {
-                string[] splitLines = contents.Split("\n");
-                for (int i = 0; i < splitLines.Length; i++)
-                {
-                    Console.ForegroundColor = ConsoleColor.DarkYellow;
-                    Console.Write($"Bot Log: ");
-                    Console.ForegroundColor = overrideColour;
-                    Console.Write($"{splitLines[i]}\n");
-                }
-                Console.ForegroundColor = ConsoleColor.Gray;
-            }
-            await Serialization.WriteLog("Bot Log", contents, type);
+            Logger.LogError("DISCORD_TOKEN was invalid!");
+            await EndProgram(1);
+            return;
         }
-        public static async Task BotLog(Exception exception)
+        if (!await DataStorage.Initialize())
         {
-            Type exceptionType = exception.GetType();
-            if (surpressedExceptions.Contains(exceptionType))
-            {
-                string exceptionName = exceptionType.ToString().Split('.').Last();
-                await BotLog($"Surpressed {exceptionName}", type: LogType.Surpressed);
-                return;
-            }
-            await BotLog($"{exception.GetType()}, {exception.Message}\n{exception.StackTrace}", type: LogType.Error);
+            Logger.LogError("Failed to make SQL connection!");
+            await EndProgram(1);
+            return;
         }
-        public async Task Log(string contents, ConsoleColor overrideColour = ConsoleColor.Gray, LogType type = LogType.Info)
+        DiscordClientBuilder builder = DiscordClientBuilder.CreateDefault(token, Intents)
+        .ConfigureEventHandlers(x => x
+        .HandleGuildCreated(JoinedServer)
+        .HandleComponentInteractionCreated(Interaction)
+        .HandleModalSubmitted(ModalSubmission)
+        .HandleMessageDeleted(MessageDeleted)
+        .HandleGuildDeleted(LeftServer)
+        .HandleGuildAvailable(ServerAvailable))
+        .UseInteractivity(new InteractivityConfiguration() { ResponseBehavior = DSharpPlus.Interactivity.Enums.InteractionResponseBehavior.Ack, Timeout = TimeSpan.FromSeconds(30) })
+        .UseCommands(CommandsAction, DebugId.HasValue ? new() { DebugGuildId = DebugId.Value } : null)
+        .ConfigureLogging(x => x.AddProvider(BOTCLoggerProvider.Instance))
+        .ConfigureServices(x =>
         {
-            if (type == LogType.Error)
-            {
-                overrideColour = ConsoleColor.Red;
-            }
-            if (type != LogType.Surpressed)
-            {
-                string serverString = $"{server.Name}: ";
-                string[] splitLines = contents.Split("\n");
-                for (int i = 0; i < splitLines.Length; i++)
-                {
-                    Console.ForegroundColor = ConsoleColor.Magenta;
-                    Console.Write(serverString);
-                    Console.ForegroundColor = overrideColour;
-                    Console.Write($"{splitLines[i]}\n");
-                }
-                Console.ForegroundColor = ConsoleColor.Gray;
-            }
-            await Serialization.WriteLog(server.Name, contents, type);
-        }
-        public async Task Log(Exception exception)
+            x.AddMemoryCache().ConfigureHttpClientDefaults(y => { y.UseSocketsHttpHandler((z, w) => { z.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli; }); });
+            x.AddHttpClient("BOTCApp", y => { y.BaseAddress = new("https://botc.app/join/"); });
+            x.AddHttpClient("BOTCContent", y => { y.BaseAddress = new("https://release.botc.app/resources/"); });
+        });
+        Client = builder.Build();
+        Cache = (MemoryCache)Client.ServiceProvider.GetRequiredService<IMemoryCache>();
+        IHttpClientFactory factory = Client.ServiceProvider.GetRequiredService<IHttpClientFactory>();
+        AppHTTP = factory.CreateClient("BOTCApp");
+        ContentHTTP = factory.CreateClient("BOTCContent");
+        await BOTCData.Initialize();
+        DiscordActivity activity = new("Blood on The Clocktower", DiscordActivityType.Playing);
+        int attempts = 0;
+        while (!Client.AllShardsConnected)
         {
-            Type exceptionType = exception.GetType();
-            if (surpressedExceptions.Contains(exceptionType))
-            {
-                string exceptionName = exceptionType.ToString().Split('.').Last();
-                await Log($"Surpressed {exceptionName}", type: LogType.Surpressed);
-                return;
-            }
-            await Log($"{exception.GetType()}, {exception.Message}\n{exception.StackTrace}", type: LogType.Error);
-        }
-        public async Task<ulong> NewMessage(DiscordChannel channel, DiscordMessageBuilder builder)
-        {
-            ulong id = 0;
+            attempts++;
             try
             {
-                DiscordMessage message = await channel.SendMessageAsync(builder);
-                id = message.Id;
-                messages.Add(id, message);
+                await Client.ConnectAsync(activity, DiscordUserStatus.Online);
+                break;
             }
             catch (Exception exception)
             {
-                await Log(exception);
+                Logger.LogError(exception, "Failed to connect to Discord, tried {arg0} times!", attempts);
             }
-            return id;
-        }
-        public async Task<ulong> NewMessage(DiscordChannel channel, string content)
-        {
-            return await NewMessage(channel, new DiscordMessageBuilder().WithContent(content));
-        }
-        public async Task<ulong> NewMessage(ulong channelID, string content)
-        {
-            return await NewMessage(channelID, new DiscordMessageBuilder().WithContent(content));
-        }
-        public async Task<ulong> NewMessage(ulong channelID, DiscordMessageBuilder builder)
-        {
-            if (!channels.TryGetValue(channelID, out DiscordChannel channel))
+            if (attempts >= 10)
             {
-                return 0;
+                Logger.LogCritical("Failed to connect to Discord, tried {arg0} times!", attempts);
+                await EndProgram(1);
+                return;
             }
-            return await NewMessage(channel, builder);
+            await Task.Delay(10000);
         }
-        public ulong RegisterMessage(DiscordMessage message)
+        Logger.LogInformation("deBOTCBot Started!");
+        TimeSpan second = TimeSpan.FromSeconds(1);
+        LoopTimer = new PeriodicTimer(second);
+        bool skipWait = false;
+        while (skipWait || await LoopTimer.WaitForNextTickAsync())
         {
-            messages.TryAdd(message.Id, message);
-            return message.Id;
-        }
-        public async Task<ulong> RegisterMessage(ulong id)
-        {
-            return RegisterMessage(await GetMessage(id));
-        }
-        public async Task<bool> DeleteMessage(ulong id)
-        {
-            if (!messages.TryGetValue(id, out DiscordMessage message))
+            long timestamp = TimeProvider.System.GetTimestamp();
+            await UpdateInfosLoop();
+            await DeleteLoop();
+            await BOTCLoggerProvider.Instance.WriteLogsAsync();
+            TimeSpan elapsed = TimeProvider.System.GetElapsedTime(timestamp);
+            skipWait = elapsed >= second;
+            if (!skipWait)
             {
-                return false;
+                continue;
             }
-            bool success = true;
+            Logger.LogWarning("Looping actions took too long! ({arg0}ms)", elapsed.TotalMilliseconds);
+        }
+    }
+    private static async Task<string> GetToken()
+    {
+        string filePath = Directory.GetFiles(AppContext.BaseDirectory, "*.env").FirstOrDefault();
+        if (filePath == null)
+        {
+            goto Failed;
+        }
+        string[] lines = await File.ReadAllLinesAsync(filePath);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i];
+            if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#'))
+            {
+                continue;
+            }
+            string[] parts = line.Split('=');
+            if (parts.Length != 2 || parts[0].Trim() != "DISCORD_TOKEN")
+            {
+                continue;
+            }
+            return parts[1].Trim();
+        }
+        Failed:
+        return Environment.GetEnvironmentVariable("DISCORD_TOKEN");
+    }
+    internal static async Task UpdateInfosLoop()
+    {
+        ulong[] serverIds = [.. Servers.Keys];
+        for (int i = 0; i < serverIds.Length; i++)
+        {
+            ulong serverId = serverIds[i];
+            if (!Servers.ContainsKey(serverId))
+            {
+                continue;
+            }
+            ServerInfo info = Servers[serverId];
+            ulong[] messageIds = await DataStorage.GetServerGameMessageInfos(info.GuildId);
+            for (int j = 0; j < messageIds.Length; j++)
+            {
+                ulong messageId = messageIds[j];
+                GameInfoBuilder game = await info.GetGameInfoBuilder(messageId);
+                if (game == null || !game.DoUpdate)
+                {
+                    continue;
+                }
+                if (game.Replies.Count > 0)
+                {
+                    DateTimeOffset now = DateTimeOffset.UtcNow;
+                    for (int k = 0; k < game.Replies.Count; k++)
+                    {
+                        DiscordMessage message = game.Replies[k];
+                        if (message.Timestamp.AddMinutes(15) >= now)
+                        {
+                            continue;
+                        }
+                        DeleteQueue.Enqueue(message);
+                        game.Replies.RemoveAt(k);
+                        k--;
+                    }
+                }
+                game.Time--;
+                if (game.Time > 0)
+                {
+                    continue;
+                }
+                game.Time = game.Interval;
+                int pings = await game.UpdateGameInfo(info);
+                info.Logger.LogInformation("Updated \"{arg0}\" game information, pinged {arg1} users ({arg2})", game.Game.sessionId, pings, game.Game);
+            }
+        }
+    }
+    internal static async Task DeleteLoop()
+    {
+        if (DeleteQueue.IsEmpty)
+        {
+            return;
+        }
+        while (DeleteQueue.TryDequeue(out DiscordMessage message))
+        {
             try
             {
                 await message.DeleteAsync();
             }
             catch (Exception exception)
             {
-                await Log(exception);
-                success = false;
-            }
-            finally
-            {
-                messages.Remove(id);
-            }
-            return success;
-        }
-        public async Task<bool> DeleteMessage(DiscordMessage message)
-        {
-            return await DeleteMessage(message.Id);
-        }
-        public async Task<ulong> NewChannel(string name, DiscordChannelType type, DiscordChannel parent = null, Optional<string> topic = default, int? userLimit = null, IEnumerable<DiscordOverwriteBuilder> overwrites = null)
-        {
-            ulong id = 0;
-            try
-            {
-                DiscordChannel channel = await server.CreateChannelAsync(name, type, parent, topic, userLimit: userLimit, overwrites: overwrites);
-                id = channel.Id;
-                channels.Add(id, channel);
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-            }
-            return id;
-        }
-        public async Task<ulong> NewChannel(string name, DiscordChannelType type, ulong parentID, Optional<string> topic = default, int? userLimit = null, IEnumerable<DiscordOverwriteBuilder> overwrites = null)
-        {
-            if (!channels.TryGetValue(parentID, out DiscordChannel parent))
-            {
-                return 0;
-            }
-            return await NewChannel(name, type, parent, topic, userLimit, overwrites);
-        }
-        public async Task<bool> DeleteChannel(ulong id)
-        {
-            if (!channels.TryGetValue(id, out DiscordChannel channel))
-            {
-                return false;
-            }
-            bool success = true;
-            try
-            {
-                await channel.DeleteAsync();
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-                success = false;
-            }
-            finally
-            {
-                channels.Remove(id);
-            }
-            return success;
-        }
-        public async Task<bool> DeleteChannel(DiscordChannel channel)
-        {
-            return await DeleteChannel(channel.Id);
-        }
-        public async Task<ulong> NewRole(string name, DiscordPermissions? permissions = null, DiscordColor? color = null, bool hoist = false, bool mentionable = false)
-        {
-            ulong id = 0;
-            try
-            {
-                DiscordRole role = await server.CreateRoleAsync(name, permissions, color, hoist, mentionable);
-                id = role.Id;
-                roles.Add(id, role);
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-            }
-            return id;
-        }
-        public async Task<bool> DeleteRole(ulong id)
-        {
-            if (!roles.TryGetValue(id, out DiscordRole role))
-            {
-                return false;
-            }
-            bool success = true;
-            try
-            {
-                await role.DeleteAsync();
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-                success = false;
-            }
-            finally
-            {
-                roles.Remove(id);
-            }
-            return success;
-        }
-        public async Task<bool> DeleteRole(DiscordRole role)
-        {
-            return await DeleteRole(role.Id);
-        }
-        public ulong RegisterChannel(DiscordChannel channel)
-        {
-            channels.TryAdd(channel.Id, channel);
-            return channel.Id;
-        }
-        public async Task<ulong> RegisterChannel(ulong id)
-        {
-            return RegisterChannel(await server.GetChannelAsync(id));
-        }
-        public ulong RegisterRole(DiscordRole role)
-        {
-            roles.TryAdd(role.Id, role);
-            return role.Id;
-        }
-        public async Task<ulong> RegisterRole(ulong id)
-        {
-            return RegisterRole(await server.GetRoleAsync(id));
-        }
-        public ulong RegisterMember(DiscordMember member)
-        {
-            ulong id = member.Id;
-            members.Add(id, member);
-            return id;
-        }
-        public async Task<ulong> RegisterMember(ulong id)
-        {
-            return RegisterMember(await server.GetMemberAsync(id));
-        }
-        public bool UnregisterMember(DiscordMember member)
-        {
-            return members.Remove(member.Id);
-        }
-        public async Task<bool> UnregisterMember(ulong id)
-        {
-            return UnregisterMember(await server.GetMemberAsync(id));
-        }
-        public async Task<DiscordMessage> GetMessage(ulong id, DiscordChannel channel)
-        {
-            DiscordMessage message = null;
-            try
-            {
-                message = await channel.GetMessageAsync(id);
-                messages.TryAdd(id, message);
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-                messages.Remove(id);
-            }
-            return message;
-        }
-        public async Task<DiscordMessage> GetMessage(ulong id, ulong channelID = 0)
-        {
-            if (!messages.TryGetValue(id, out DiscordMessage message))
-            {
-                DiscordChannel channel = await GetChannel(channelID);
-                if (channel != null)
+                if (message.Channel?.GuildId != null && Servers.TryGetValue(message.Channel.GuildId.Value, out ServerInfo info))
                 {
-                    message = await GetMessage(id, channel);
+                    info.Logger.LogError(exception, "Failed to delete message with ID {arg0}!", message.Id);
+                    continue;
                 }
-            }
-            return message;
-        }
-        public async Task<DiscordChannel> GetChannel(ulong id)
-        {
-            DiscordChannel channel = null;
-            try
-            {
-                channel = await server.GetChannelAsync(id);
-                channels.TryAdd(id, channel);
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-                channels.Remove(id);
-            }
-            return channel;
-        }
-        public async Task<DiscordRole> GetRole(ulong id)
-        {
-            DiscordRole role = null;
-            try
-            {
-                role = await server.GetRoleAsync(id);
-                roles.TryAdd(id, role);
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-                roles.Remove(id);
-            }
-            return role;
-        }
-        public async Task<DiscordMember> GetMember(ulong id)
-        {
-            DiscordMember member = null;
-            try
-            {
-                member = await server.GetMemberAsync(id);
-                members.TryAdd(id, member);
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-                members.Remove(id);
-            }
-            return member;
-        }
-        public async Task<bool> EditMessage(DiscordMessage message, DiscordMessageBuilder builder)
-        {
-            bool success = false;
-            try
-            {
-                await message.ModifyAsync(builder);
-                success = true;
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-            }
-            return success;
-        }
-        public async Task<bool> EditMessage(ulong id, DiscordMessageBuilder builder)
-        {
-            return await EditMessage(await GetMessage(id), builder);
-        }
-        public async Task<bool> EditMessage(DiscordMessage message, string content)
-        {
-            return await EditMessage(message, new DiscordMessageBuilder().WithContent(content));
-        }
-        public async Task<bool> EditMessage(ulong id, string content)
-        {
-            return await EditMessage(await GetMessage(id), content);
-        }
-        public async Task<bool> EditChannel(DiscordChannel channel, Action<ChannelEditModel> action)
-        {
-            bool success = false;
-            try
-            {
-                await channel.ModifyAsync(action);
-                success = true;
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-            }
-            return success;
-        }
-        public async Task<bool> EditChannel(ulong id, Action<ChannelEditModel> action)
-        {
-            return await EditChannel(await GetChannel(id), action);
-        }
-        public async Task<bool> GiveRole(DiscordMember member, DiscordRole role)
-        {
-            bool success = false;
-            try
-            {
-                await member.GrantRoleAsync(role);
-                success = true;
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-            }
-            return success;
-        }
-        public async Task<bool> GiveRole(DiscordMember member, ulong roleID)
-        {
-            return await GiveRole(member, await GetRole(roleID));
-        }
-        public async Task<bool> GiveRole(ulong memberID, DiscordRole role)
-        {
-            return await GiveRole(await GetMember(memberID), role);
-        }
-        public async Task<bool> GiveRole(ulong memberID, ulong roleID)
-        {
-            return await GiveRole(await GetMember(memberID), await GetRole(roleID));
-        }
-        public async Task<bool> TakeRole(DiscordMember member, DiscordRole role)
-        {
-            bool success = false;
-            try
-            {
-                await member.RevokeRoleAsync(role);
-                success = true;
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-            }
-            return success;
-        }
-        public async Task<bool> TakeRole(DiscordMember member, ulong roleID)
-        {
-            return await TakeRole(member, await GetRole(roleID));
-        }
-        public async Task<bool> TakeRole(ulong memberID, DiscordRole role)
-        {
-            return await TakeRole(await GetMember(memberID), role);
-        }
-        public async Task<bool> TakeRole(ulong memberID, ulong roleID)
-        {
-            return await TakeRole(await GetMember(memberID), await GetRole(roleID));
-        }
-        public async Task<bool> EditMember(DiscordMember member, Action<MemberEditModel> action)
-        {
-            bool success = false;
-            try
-            {
-                await member.ModifyAsync(action);
-                success = true;
-            }
-            catch (Exception exception)
-            {
-                await Log(exception);
-            }
-            return success;
-        }
-        public async Task<bool> EditMember(ulong id, Action<MemberEditModel> action)
-        {
-            return await EditMember(await GetMember(id), action);
-        }
-    }
-    [Command("app")]
-    [RequireApplicationOwner]
-    public static class AppCommands
-    {
-        [Command("end")]
-        [Description("Stops the bot")]
-        public static async Task EndCommand(SlashCommandContext context)
-        {
-            ServerInfo info = DeBOTCBot.activeServers[1396921797160472576];
-            await context.DeferResponseAsync(true);
-            bool end = false;
-            try
-            {
-                if (info.hasInfo)
-                {
-                    await info.Destroy();
-                }
-                end = true;
-            }
-            catch (Exception exception)
-            {
-                await info.Log(exception);
-            }
-            try
-            {
-                string response = "Command for Debug Server use only!";
-                if (context.Guild.Id == 1396921797160472576)
-                {
-                    response = "Success!";
-                }
-                await context.RespondRegistered(info, response);
-            }
-            catch (Exception exception)
-            {
-                await info.Log(exception);
-            }
-            finally
-            {
-                if (end)
-                {
-                    Environment.Exit(1);
-                }
-            }
-        }
-        [Command("test")]
-        public static async Task BOTCTestCommand(SlashCommandContext context, string raw)
-        {
-            ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-            await context.DeferResponseAsync(true);
-            try
-            {
-                JsonElement json = await JsonSerializer.DeserializeAsync<JsonElement>(new MemoryStream(Encoding.UTF8.GetBytes(raw)));
-                JsonElement[] jsonParts = [..json.EnumerateArray()];
-                List<string> tokens = [];
-                ScriptJSONInfo newScriptJSON = null;
-                List<ScriptJSONCustomToken> custom = [];
-                foreach (JsonElement part in jsonParts)
-                {
-                    if (part.TryGetProperty("id", out JsonElement idElement))
-                    {
-                        string id = idElement.GetString();
-                        if (id == "_meta")
-                        {
-                            if (part.TryGetProperty("name", out JsonElement name))
-                            {
-                                string author = part.GetPropertyString("author");
-                                string logo = part.GetPropertyString("logo");
-                                bool hideTitle = part.GetPropertyBool("hideTitle");
-                                string background = part.GetPropertyString("background");
-                                string almanac = part.GetPropertyString("almanac");
-                                string[] bootlegger = part.GetPropertyStringArray("bootlegger");
-                                string[] firstNight = part.GetPropertyStringArray("firstNight");
-                                string[] otherNight = part.GetPropertyStringArray("otherNight");
-                                newScriptJSON = ScriptJSONInfo.Create(name.GetString(), author, logo, hideTitle, background, almanac, bootlegger, firstNight, otherNight);
-                            }
-                        }
-                        else if (part.TryGetProperty("name", out JsonElement name))
-                        {
-                            CharacterType type;
-                            try
-                            {
-                                type = Enum.Parse<CharacterType>(part.GetPropertyString("team"), true);
-                            }
-                            catch
-                            {
-                                continue;
-                            }
-                            string ability = part.GetPropertyString("ability");
-                            if (ability == null)
-                            {
-                                continue;
-                            }
-                            List<Jinx> jinxes = [];
-                            Nullable<JsonElement> jsonJinxes = part.GetPropertyOrNull("jinxes");
-                            if (jsonJinxes.HasValue)
-                            {
-                                JsonElement[] jsonJinxArray = [..jsonJinxes.Value.EnumerateArray()];
-                                foreach (JsonElement jinxElement in jsonJinxArray)
-                                {
-                                    string jinxID = jinxElement.GetPropertyString("id");
-                                    string jinxReason = jinxElement.GetPropertyString("reason");
-                                    if (jinxID == null || jinxReason == null)
-                                    {
-                                        continue;
-                                    }
-                                    jinxes.Add(Jinx.Create(jinxID, jinxReason));
-                                }
-                            }
-                            List<CharacterIntegration> integrations = [];
-                            Nullable<JsonElement> jsonIntegrations = part.GetPropertyOrNull("special");
-                            if (jsonIntegrations.HasValue)
-                            {
-                                JsonElement[] jsonSpecialArray = [..jsonIntegrations.Value.EnumerateArray()];
-                                foreach (JsonElement specialElement in jsonSpecialArray)
-                                {
-                                    SpecialAbilityName abilityName;
-                                    SpecialAbilityType abilityType;
-                                    try
-                                    {
-                                        abilityName = Enum.Parse<SpecialAbilityName>(specialElement.GetPropertyString("name"));
-                                        abilityType = Enum.Parse<SpecialAbilityType>(specialElement.GetPropertyString("type"));
-                                    }
-                                    catch
-                                    {
-                                        continue;
-                                    }
-                                    object value = specialElement.GetPropertyString("value");
-                                    if (int.TryParse((string)value, out int integer))
-                                    {
-                                        value = integer;
-                                    }
-                                    GameTime time;
-                                    try
-                                    {
-                                        time = Enum.Parse<GameTime>(specialElement.GetPropertyString("time"));
-                                    }
-                                    catch
-                                    {
-                                        time = GameTime.none;
-                                    }
-                                    GlobalAbility global;
-                                    try
-                                    {
-                                        global = Enum.Parse<GlobalAbility>(specialElement.GetPropertyString("global"));
-                                    }
-                                    catch
-                                    {
-                                        global = GlobalAbility.none;
-                                    }
-                                    integrations.Add(CharacterIntegration.Create(abilityName, abilityType, value, time, global));
-                                }
-                            }
-                            string[] images = part.GetPropertyStringArray("image");
-                            string[] reminders = part.GetPropertyStringArray("reminders");
-                            string[] remindersGlobal = part.GetPropertyStringArray("remindersGlobal");
-                            custom.Add(ScriptJSONCustomToken.Create(id, name.GetString(), type, ability, images, part.GetPropertyString("edition"), part.GetPropertyString("flavor"), part.GetPropertyInt("firstNight"), part.GetPropertyString("firstNightReminder"), part.GetPropertyInt("otherNight"), part.GetPropertyString("otherNightReminder"), reminders, remindersGlobal, part.GetPropertyBool("setup"), jinxes, integrations));
-                        }
-                        else
-                        {
-                            tokens.Add(id);
-                        }
-                    }
-                }
-                if (newScriptJSON == null)
-                {
-                    throw new JsonException("Could not find script data");
-                }
-                List<CustomToken> customTokens = [];
-                foreach (ScriptJSONCustomToken token in custom)
-                {
-                    try
-                    {
-                        CustomToken newToken = CustomToken.Create(token);
-                        CharacterType type = Enum.Parse<CharacterType>(token.team);
-                        info.botcGame.customTokens[type].TryAdd(token.name, newToken);
-                        customTokens.Add(newToken);
-                    }
-                    catch
-                    {
-                        await info.Log($"Could not add custom character \"{token.name}\"", type: LogType.Error);
-                    }
-                }
-                if (!info.botcGame.scripts.TryAdd(newScriptJSON.name, ScriptInfo.Create(info, newScriptJSON, tokens, customTokens)))
-                {
-                    throw new JsonException("Could not add new script!");
-                }
-                await context.RespondRegistered(info, $"Successfully added new script!");
-            }
-            catch (Exception exception)
-            {
-                await info.Log(exception);
-                await context.RespondRegistered(info, $"Failed to add new script!");
+                Logger.LogError(exception, "Failed to delete message with ID {arg0} in server with ID {arg1}!", message?.Id, message?.Channel?.GuildId);
             }
         }
     }
-    public static class BOTCCommands
+    internal static void CommandsAction(IServiceProvider serviceProvider, CommandsExtension extension)
     {
-        public static readonly Dictionary<string, string> helpResponses = GenerateHelpResponses();
-        public static Dictionary<string, string> GenerateHelpResponses()
+        try
         {
-            Dictionary<string, string> finalDict = [];
-            finalDict.Add("help", "Idk what to tell you");
-            finalDict.Add("save", "### Required Permission: Administrator\rForces this server's information to save to the bot's database.");
-            finalDict.Add("reset", "### Required Permission: Administrator\rForces bot to remove this server's information, resetting to default values.");
-            finalDict.Add("pandemonium", "Sends an ephemeral message with links to the official BOTC website and Patreon.");
-            finalDict.Add("tokens show", "Sends an ephemeral message with a list of all character tokens, organised by type.");
-            finalDict.Add("tokens description", "Sends an ephemeral message with the token description of a specified character token.");
-            finalDict.Add("scripts all", "Sends an ephemeral message with a list of all available scripts.");
-            finalDict.Add("scripts show", "Sends an ephemeral message with a list of all characters in a specified script, organised by type.");
-            finalDict.Add("scripts new", "### Required Permission: Manage Channels\rAdds a new available script, specifying name and tokens to use, then sends an ephemeral message with the script and its tokens, organised by type.");
-            finalDict.Add("scripts edit", "### Required Permission: Manage Channels\rAdds and removes specified tokens from an available script, then sends an ephemeral message with successfully added and removed tokens.");
-            finalDict.Add("scripts remove", "### Required Permission: Manage Channels\rRemoves a specified, available, script.");
-            finalDict.Add("scripts night", "Creates a night order from a specified, available, script, then sends an ephemeral message with each character token, organised by the order they wake at night.");
-            finalDict.Add("scripts roll", "Creates a grimoire from a specified, available, script, and number of players, then sends an ephemeral message with a grimoire, with characters organised by type, and a night order sheet.");
-            finalDict.Add("scripts default", "### Required Permission: Manage Channels\rResets available scripts to the 3 official scripts.");
-            finalDict.Add("scripts build", "### Required Permission: Manage Channels\rStarts a script builder");
-            return finalDict;
-        }
-        public class HelpAutoComplete : SimpleAutoCompleteProvider
-        {
-            public readonly static DiscordAutoCompleteChoice[] commands = [..helpResponses.Keys.Select((x) => new DiscordAutoCompleteChoice($"/{x}", x))];
-            protected override bool AllowDuplicateValues => false;
-            protected override SimpleAutoCompleteStringMatchingMethod MatchingMethod => SimpleAutoCompleteStringMatchingMethod.Fuzzy;
-            protected override StringComparison Comparison => StringComparison.InvariantCultureIgnoreCase;
-            protected override IEnumerable<DiscordAutoCompleteChoice> Choices => commands;
-        }
-        [Command("help")]
-        [Description("Display details for the specified command")]
-        public static async Task BOTCHelpCommand(SlashCommandContext context, [Description("Command to get the details for")][SlashAutoCompleteProvider<HelpAutoComplete>] string command)
-        {
-            ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-            await info.Log($"Running help command for: \"{command}\"");
-            await context.DeferResponseAsync(true);
-            string response = "Help for this command could not be found!";
-            try
+            IEnumerable<ulong> guildIds = extension.DebugGuildId == 0 ? [] : [extension.DebugGuildId];
+            List<CommandBuilder> commands = CommandsFromContainer(typeof(BOTCCommands), guildIds);
+            CommandBuilder helpCommand = new CommandBuilder().WithName("help").WithGuildIds(guildIds);
+            for (int i = 0; i < commands.Count; i++)
             {
-                List<string> helpOptions = [..helpResponses.Keys];
-                for (int i = 0; i < helpOptions.Count; i++)
+                IReadOnlyList<CommandBuilder> commandWithSubs = commands[i].Flatten();
+                for (int j = 0; j < commandWithSubs.Count; j++)
                 {
-                    if (command.AreSimilar(helpOptions[i]))
+                    CommandBuilder command = commandWithSubs[j];
+                    if (command.Name == null)
                     {
-                        response = helpResponses[helpOptions[i]];
-                        break;
+                        continue;
                     }
-                }
-            }
-            catch (Exception exception)
-            {
-                await info.Log(exception);
-            }
-            try
-            {
-                await context.RespondRegistered(info, response);
-            }
-            catch (Exception exception)
-            {
-                await info.Log(exception);
-            }
-        }
-        [Command("save")]
-        [Description("Force server data to save")]
-        [RequirePermissions(DiscordPermission.Administrator)]
-        public static async Task ForceSaveCommand(SlashCommandContext context)
-        {
-            ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-            await info.Log("Attempting to save server info");
-            await context.DeferResponseAsync(true);
-            string response;
-            try
-            {
-                await DeBOTCBot.SaveServerInfo(info);
-                response = "Wrote info to file";
-                await info.Log(response);
-            }
-            catch (Exception exception)
-            {
-                response = "Something went wrong while saving server info!";
-                await info.Log(exception);
-            }
-            try
-            {
-                await context.RespondRegistered(info, response);
-            }
-            catch (Exception exception)
-            {
-                await info.Log(exception);
-            }
-        }
-        [Command("reset")]
-        [Description("Force server data to reset")]
-        [RequirePermissions(DiscordPermission.Administrator)]
-        public static async Task ForceResetCommand(SlashCommandContext context, [Description("Are you sure?")] bool confirm = false)
-        {
-            ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-            await info.Log("Attempting to reset server info");
-            await context.DeferResponseAsync(true);
-            string response;
-            try
-            {
-                if (confirm)
-                {
-                    await DeBOTCBot.ResetServerInfo(info);
-                    response = "Reset server info";
-                }
-                else
-                {
-                    response = "Confirm that you'd like to reset server info by setting \"confirm\" to \"true\"";
-                    await info.Log(response);
-                }
-            }
-            catch (Exception exception)
-            {
-                response = "Something went wrong while resetting server info!";
-                await info.Log(exception);
-            }
-            try
-            {
-                await context.RespondRegistered(info, response);
-            }
-            catch (Exception exception)
-            {
-                await info.Log(exception);
-            }
-        }
-        [Command("pandemonium")]
-        [Description("See info about the game and its creators")]
-        public static async Task BOTCPandemoniumCommand(SlashCommandContext context)
-        {
-            ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-            await info.Log("Attempting to show Pandemonium Institute info!");
-            await context.DeferResponseAsync(true);
-            try
-            {
-                await context.RespondRegistered(info, DeBOTCBot.Disclaimer);
-            }
-            catch (Exception exception)
-            {
-                await info.Log(exception);
-            }
-        }
-        [Command("tokens")]
-        public static class TokenCommands
-        {
-            public class TokensAutoComplete : IAutoCompleteProvider
-            {
-                public async ValueTask<IEnumerable<DiscordAutoCompleteChoice>> AutoCompleteAsync(AutoCompleteContext context)
-                {
-                    try
+                    HelpAttribute helpAttribute = (HelpAttribute)command.Attributes.FirstOrDefault(x => x is HelpAttribute);
+                    if (helpAttribute == null)
                     {
-                        List<string> tokens = [..BOTCCharacters.allTokens.Keys];
-                        return await Task.Run(() => { return tokens.Where((x) => x.StartsWith(context.UserInput, StringComparison.InvariantCultureIgnoreCase)).Select((x) => new DiscordAutoCompleteChoice(x, x)); });
+                        continue;
                     }
-                    catch (Exception exception)
+                    StringBuilder helpString = new(helpAttribute.HelpText ?? command.Description ?? "Idk tbh");
+                    RequirePermissionsAttribute permsAttribute = (RequirePermissionsAttribute)command.Attributes.FirstOrDefault(x => x is RequirePermissionsAttribute);
+                    if (permsAttribute != null)
                     {
-                        _ = DeBOTCBot.activeServers[context.Guild.Id].Log(exception);
-                    }
-                    return [];
-                }
-            }
-            [Command("show")]
-            [Description("Display all possible BOTC tokens")]
-            public static async Task BOTCShowTokensCommand(SlashCommandContext context)
-            {
-                ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                await info.Log("Attempting to show BOTC tokens!");
-                await context.DeferResponseAsync(true);
-                string response;
-                bool splitMessage = false;
-                int halfMessage = -1;
-                try
-                {
-                    response = "# Tokens:";
-                    CharacterType[] characterTypes = Enum.GetValues<CharacterType>();
-                    int loopHalf = (int)MathF.Floor(characterTypes.Length / 2f) - 1;
-                    for (int i = 0; i < characterTypes.Length; i++)
-                    {
-                        CharacterType type = characterTypes[i];
-                        response += $"\r## {type}:\r";
-                        List<Token> tokensOfType = [.. BOTCCharacters.allTokens.Values.Where((x) => x.characterType == type)];
-                        for (int j = 0; j < tokensOfType.Count; j++)
+                        helpString.Append(", **Required Permission");
+                        if (permsAttribute.UserPermissions.Count() > 1)
                         {
-                            response += tokensOfType[j].characterName;
-                            if (j != tokensOfType.Count - 1)
-                            {
-                                response += ", ";
-                            }
-                            else if (i == loopHalf)
-                            {
-                                halfMessage = response.Length;
-                            }
+                            helpString.Append('s');
                         }
+                        helpString.Append(": ").Append(permsAttribute.UserPermissions.ToString("name")).Append("**");
                     }
-                    splitMessage = response.Length > 2000;
-                }
-                catch (Exception exception)
-                {
-                    response = "Something went wrong while showing BOTC tokens!";
-                    await info.Log(exception);
-                }
-                try
-                {
-                    if (splitMessage && halfMessage > -1)
-                    {
-                        await context.RespondRegistered(info, response[..halfMessage]);
-                        await context.FollowupRegistered(info, response[halfMessage..], true);
-                    }
-                    else
-                    {
-                        await context.RespondRegistered(info, response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
-                }
-
-            }
-            [Command("description")]
-            [Description("Display the description of a specific BOTC token")]
-            public static async Task BOTCTokenDescriptionCommand(SlashCommandContext context, [Description("Token to show description of")][SlashAutoCompleteProvider<TokensAutoComplete>] string token)
-            {
-                ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                await info.Log($"Attempting to show the description of \"{token}\"!");
-                await context.DeferResponseAsync(true);
-                string response;
-                try
-                {
-                    if (info.botcGame.TokenExists(token, out string exactToken))
-                    {
-                        response = $"## {exactToken}:\r{BOTCCharacters.allTokens[exactToken].description}";
-                    }
-                    else
-                    {
-                        response = $"Token by name \"{token}\" could not be found!!";
-                        await info.Log(response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    response = $"Something went wrong while showing the description of \"{token}\"!";
-                    await info.Log(exception);
-                }
-                try
-                {
-                    await context.RespondRegistered(info, response);
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
+                    helpCommand.Subcommands.Add(new CommandBuilder().WithName(command.FullName.Replace('.', '_')).WithDescription("Display details for the specified command").WithParent(helpCommand).WithGuildIds(guildIds).WithDelegate(delegate (SlashCommandContext context)
+                    { return BOTCCommands.BasicResponseCommand(context, helpString.ToString()); }));
                 }
             }
+            extension.AddCommands(commands);
+            extension.AddCommand(helpCommand);
         }
-        [Command("scripts")]
-        public static class ScriptCommands
+        catch (Exception exception)
         {
-            public class ScriptsAutoComplete : IAutoCompleteProvider
-            {
-                public async ValueTask<IEnumerable<DiscordAutoCompleteChoice>> AutoCompleteAsync(AutoCompleteContext context)
-                {
-                    ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                    try
-                    {
-                        Dictionary<string, ScriptInfo> scripts = info.botcGame.scripts;
-                        if (scripts != null)
-                        {
-                            return await Task.Run(() => { return scripts.Keys.Where((x) => x.StartsWith(context.UserInput, StringComparison.InvariantCultureIgnoreCase)).Select((x) => new DiscordAutoCompleteChoice(x, x)); });
-                        }
-                    }
-                    catch (Exception exception)
-                    {
-                        await info.Log(exception);
-                    }
-                    return [];
-                }
-            }
-            [Command("all")]
-            [Description("Display all available BOTC scripts")]
-            public static async Task BOTCScriptAllCommand(SlashCommandContext context)
-            {
-                ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                await info.Log("Showing all scripts");
-                await context.DeferResponseAsync(true);
-                string response;
-                try
-                {
-                    if (info.botcGame.scripts != null && info.botcGame.scripts.Count > 0)
-                    {
-                        response = "# Scripts:\r## ";
-                        string[] scriptNames = [.. info.botcGame.scripts.Keys];
-                        for (int i = 0; i < scriptNames.Length; i++)
-                        {
-                            response += $"{scriptNames[i]}";
-                            if (i != scriptNames.Length - 1)
-                            {
-                                response += ", ";
-                            }
-                        }
-                    }
-                    else
-                    {
-                        response = $"Could not find any scripts!";
-                        await info.Log(response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    response = $"Something went wrong while displaying available scripts!";
-                    await info.Log(exception);
-                }
-                try
-                {
-                    await context.RespondRegistered(info, response);
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
-                }
-            }
-            [Command("show")]
-            [Description("Display the tokens available in a script")]
-            public static async Task BOTCScriptShowCommand(SlashCommandContext context, [Description("The script to see the tokens of")][SlashAutoCompleteProvider<ScriptsAutoComplete>] string script)
-            {
-                ServerInfo info = DeBOTCBot.activeServers[context.Guild.Id];
-                await info.Log($"Showing all tokens in script of name: \"{script}\"");
-                await context.DeferResponseAsync(true);
-                string response;
-                try
-                {
-                    if (info.botcGame.ScriptExists(script, out string correctedScript))
-                    {
-                        response = $"## {correctedScript}:";
-                        CharacterType[] characterTypes = Enum.GetValues<CharacterType>();
-                        ScriptInfo scriptInfo = info.botcGame.scripts[correctedScript];
-                        for (int j = 0; j < BOTCCharacters.types.Length; j++)
-                        {
-                            CharacterType type = BOTCCharacters.types[j];
-                            List<Token> tokensOfType = [..scriptInfo.tokens[type].Values];
-                            for (int k = 0; k < tokensOfType.Count; k++)
-                            {
-                                if (k == 0)
-                                {
-                                    response += $"\r### {type}:\r- ";
-                                }
-                                response += $"{tokensOfType[k].characterName}";
-                                if (k != tokensOfType.Count - 1)
-                                {
-                                    response += ", ";
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        response = $"Script of name: {script} could not be found!";
-                        await info.Log(response);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    response = $"Something went wrong while displaying the tokens of script of name {script}!";
-                    await info.Log(exception);
-                }
-                try
-                {
-                    await context.RespondRegistered(info, response);
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
-                }
-            }
+            Logger.LogError(exception, "Failed to add commands!");
         }
     }
-    public class DeBOTCBot
+    internal static List<CommandBuilder> CommandsFromContainer(Type type, IEnumerable<ulong> debugGuildIds)
     {
-        public const string Disclaimer = "This bot is not associated with official Blood on The Clocktower or Pandemonium Institute, please see the official website and patreon for official tools, information and to show support for the game\r[Blood on The Clocktower Website](https://bloodontheclocktower.com)\r[Blood on The Clocktower Patreon](https://www.patreon.com/botconline)\r-#All token art, description and design belongs to Steven Medway and The Pandemonium Institute";
-        public const bool DebugBuild = true;
-        public const DiscordIntents Intents = DiscordIntents.Guilds | DiscordIntents.GuildMembers | DiscordIntents.GuildMessages | DiscordIntents.MessageContents | DiscordIntents.GuildVoiceStates;
-        public static readonly Dictionary<ulong, ServerInfo> activeServers = [];
-        public static DiscordClient Client;
-        public static async Task Main()
+        if (type.GetCustomAttribute<CommandAttribute>() != null)
         {
-            Trace.Listeners.Add(new ConsoleTraceListener());
-            await ServerInfo.BotLog("deBOTCBot Started!");
-            string token = Environment.GetEnvironmentVariable("DISCORD_TOKEN");
-            if (string.IsNullOrWhiteSpace(token))
-            {
-                await ServerInfo.BotLog("DISCORD_TOKEN was null!");
-                Environment.Exit(1);
-                return;
-            }
-            await Serialization.ResetDebugLog();
-            DiscordClientBuilder builder = DiscordClientBuilder.CreateDefault(token, Intents);
-            builder.ConfigureEventHandlers(b => b
-            .HandleMessageDeleted(MessageDeleted)
-            .HandleChannelDeleted(ChannelDeleted)
-            .HandleGuildRoleDeleted(RoleDeleted)
-            .HandleGuildMemberRemoved(MemberLeft)
-            .HandleGuildCreated(JoinedServer)
-            .HandleComponentInteractionCreated(Interaction)
-            .HandleGuildDeleted(LeftServer)
-            .HandleGuildUnavailable(ServerUnavailable)
-            .HandleGuildAvailable(ServerAvailable)
-            .HandleZombied(ConnectionZombied))
-            .UseInteractivity(new InteractivityConfiguration() { ResponseBehavior = DSharpPlus.Interactivity.Enums.InteractionResponseBehavior.Ack, Timeout = TimeSpan.FromSeconds(30) })
-            .UseCommands(CommandsAction)
-            /*.DisableDefaultLogging()*/;
-            Client = builder.Build();
-            await Client.ConnectAsync(new DiscordActivity("Blood on The Clocktower", DiscordActivityType.Playing), DiscordUserStatus.Online);
-            await Task.Delay(-1);
+            return [CommandBuilder.From(type).WithGuildIds(debugGuildIds)];
         }
-        public static void CommandsAction(IServiceProvider serviceProvider, CommandsExtension extension)
+        List<CommandBuilder> builders = [];
+        MethodInfo[] mainMethods = type.GetMethods();
+        for (int i = 0; i < mainMethods.Length; i++)
         {
-            try
+            MethodInfo method = mainMethods[i];
+            if (method.GetCustomAttribute<CommandAttribute>() == null)
             {
-                Type[] commandContainers = [typeof(AppCommands), typeof(BOTCCommands)];
-                List<CommandBuilder> builders = [];
-                for (int i = 0; i < commandContainers.Length; i++)
-                {
-                    builders.AddRange(CommandsFromType(commandContainers[i], DebugBuild));
-                }
-                if (DebugBuild)
-                {
-                    _ = DebugCommandsLoop(builders);
-                }
-                extension.AddCommands(builders);
+                continue;
             }
-            catch (Exception exception)
-            {
-                _ = ServerInfo.BotLog(exception);
-            }
+            builders.Add(CommandBuilder.From(method).WithGuildIds(debugGuildIds));
         }
-        public static List<CommandBuilder> CommandsFromType(Type type, bool debug = false)
+        Type[] nestedTypes = type.GetNestedTypes();
+        for (int i = 0; i < nestedTypes.Length; i++)
         {
-            if (type.GetCustomAttribute<CommandAttribute>() != null)
+            Type nestedType = nestedTypes[i];
+            if (nestedType.GetCustomAttribute<CommandAttribute>() == null)
             {
-                CommandBuilder newBuilder = CommandBuilder.From(type);
-                if (debug)
-                {
-                    newBuilder.WithGuildIds([1396921797160472576]);
-                }
-                return [newBuilder];
+                builders.AddRange(CommandsFromContainer(nestedType, debugGuildIds));
+                continue;
             }
-            List<CommandBuilder> builders = [];
-            MethodInfo[] mainMethods = type.GetMethods();
-            for (int i = 0; i < mainMethods.Length; i++)
-            {
-                MethodInfo method = mainMethods[i];
-                if (method.GetCustomAttribute<CommandAttribute>() != null)
-                {
-                    CommandBuilder newBuilder = CommandBuilder.From(method);
-                    if (debug)
-                    {
-                        newBuilder.WithGuildIds([1396921797160472576]);
-                    }
-                    builders.Add(newBuilder);
-                }
-            }
-            Type[] nestedTypes = type.GetNestedTypes();
-            for (int i = 0; i < nestedTypes.Length; i++)
-            {
-                Type nestedType = nestedTypes[i];
-                
-                if (nestedType.GetCustomAttribute<CommandAttribute>() != null)
-                {
-                    CommandBuilder newBuilder = CommandBuilder.From(nestedType);
-                    if (debug)
-                    {
-                        newBuilder.WithGuildIds([1396921797160472576]);
-                    }
-                    builders.Add(newBuilder);
-                }
-                else
-                {
-                    builders.AddRange(CommandsFromType(nestedType));
-                }
-            }
-            return builders;
+            builders.Add(CommandBuilder.From(nestedType).WithGuildIds(debugGuildIds));
         }
-        public static async Task DebugCommandsLoop(List<CommandBuilder> builders)
+        return builders;
+    }
+    internal static async Task InitializeServer(DiscordGuild guild)
+    {
+        try
         {
-            for (int i = 0; i < builders.Count; i++)
-            {
-                CommandBuilder builder = builders[i];
-                string debugLine = $"Command name: \"{builder}\", ";
-                if (builder.Method == null)
-                {
-                    debugLine += "nested";
-                }
-                else
-                {
-                    debugLine += $"method: {builder.Method.Name}";
-                }
-                if (builder.Subcommands != null && builder.Subcommands.Count > 0)
-                {
-                    debugLine += $", subcommands: {builder.Subcommands.Count}";
-                }
-                if (builder.Attributes != null && builder.Attributes.Count > 0)
-                {
-                    debugLine += ", attributes: ";
-                    for (int j = 0; j < builder.Attributes.Count; j++)
-                    {
-                        if (j != 0)
-                        {
-                            debugLine += ", ";
-                        }
-                        debugLine += $"\"{builder.Attributes[j]}\"";
-                    }
-                }
-                if (builder.Parameters != null && builder.Parameters.Count > 0)
-                {
-                    debugLine += ", parameters: ";
-                    for (int j = 0; j < builder.Parameters.Count; j++)
-                    {
-                        if (j != 0)
-                        {
-                            debugLine += ", ";
-                        }
-                        debugLine += $"{builder.Parameters[j].Type} - \"{builder.Parameters[j].Name}\"";
-                    }
-                }
-                await ServerInfo.BotLog(debugLine, ConsoleColor.DarkGreen);
-                await DebugCommandsLoop(builder.Subcommands);
-            }
-        }
-        public static async Task SaveServerInfo(ServerInfo info)
-        {
-            await info.Log("Saving server info");
-            await Serialization.WriteToFile($"{Serialization.infoFilePath}\\{info.server.Id}.json", new ServerSaveInfo(info));
-        }
-        public static async Task ResetServerInfo(ServerInfo info)
-        {
-            await info.Log("Resetting server info");
-            ServerInfo newInfo = new(info.server);
-            activeServers[info.server.Id] = newInfo;
-            await SaveServerInfo(newInfo);
-        }
-        public static async Task<ServerSaveInfo> GetSavedInfo(ulong id)
-        {
-            return await Serialization.ReadFromFile<ServerSaveInfo>($"{Serialization.infoFilePath}\\{id}.json");
-        }
-        public static async Task InitializeServer(DiscordGuild guild)
-        {
-            try
-            {
-                ulong id = guild.Id;
-                ServerInfo info = new(guild);
-                ServerSaveInfo saveInfo = await GetSavedInfo(id);
-                saveInfo ??= new(info);
-                await info.FillSavedValues(saveInfo);
-                activeServers.Add(id, info);
-            }
-            catch (Exception exception)
-            {
-                await ServerInfo.BotLog($"Failed to load server: \"{guild.Name}\"");
-                await ServerInfo.BotLog(exception);
-            }
-        }
-        public static async Task Interaction(DiscordClient client, ComponentInteractionCreatedEventArgs args)
-        {
-            if (!args.Id.StartsWith("deB_BOTC"))
+            if (Servers.ContainsKey(guild.Id))
             {
                 return;
             }
-            ServerInfo info = activeServers[args.Guild.Id];
-            string id = args.Id["deB_BOTC".Length..];
-            await info.Log($"Button Pressed with ID: \"{id}\"");
-            string[] validTypes = ["Builder"];
-            string type = string.Empty;
-            for (int i = 0; i < validTypes.Length; i++)
+            ServerInfo info = new(guild);
+            Servers.TryAdd(guild.Id, info);
+            await info.Initialize();
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Unable to initialize server \"{arg0}\"!", guild.Name);
+        }
+    }
+    internal static async Task Interaction(DiscordClient client, ComponentInteractionCreatedEventArgs args)
+    {
+        LogDebug("Raw Interaction ID: \"{arg0}\"", args.Id);
+        if (!args.Id.StartsWith("deBOTC"))
+        {
+            return;
+        }
+        ServerInfo info = Servers[args.Guild.Id];
+        string id = args.Id["deBOTC".Length..];
+        info.Logger.LogInformation("Button pressed with ID \"{arg0}\"", id);
+        string[] validTypes = ["Restore", "CharacterView", "ScriptView", "GameInfo", "EditScript", "EditCharacter", "CharacterBrowser"];
+        string type = null;
+        for (int i = 0; i < validTypes.Length; i++)
+        {
+            if (id.StartsWith(validTypes[i]))
             {
-                if (id.StartsWith(validTypes[i]))
+                type = validTypes[i];
+                break;
+            }
+        }
+        if (string.IsNullOrEmpty(type))
+        {
+            return;
+        }
+        bool modal = false;
+        try
+        {
+            modal = type switch
+            {
+                "Restore" => await RestoreBuilder.Interaction(args, id[type.Length..]),
+                "CharacterView" => await CharacterInfoBuilder.Interaction(args, id[type.Length..]),
+                "ScriptView" => await ScriptInfoBuilder.Interaction(args, id[type.Length..]),
+                "GameInfo" => await GameInfoBuilder.Interaction(args, id[type.Length..]),
+                "EditScript" => await EditScriptBuilder.Interaction(args, id[type.Length..]),
+                "EditCharacter" => await EditCharacterBuilder.Interaction(args, id[type.Length..]),
+                "CharacterBrowser" => await CharacterBrowserBuilder.Interaction(args, id[type.Length..]),
+                _ => false
+            };
+        }
+        catch (Exception exception)
+        {
+            info.Logger.LogError(exception, "Something went wrong when user with ID \"{arg0}\" pressed the button with ID \"{arg1}\"!", args.User.Id, id);
+        }
+        if (modal || args.Interaction.ResponseState > DiscordInteractionResponseState.Unacknowledged)
+        {
+            return;
+        }
+        await args.Interaction.CreateResponseAsync(DiscordInteractionResponseType.ChannelMessageWithSource, new DiscordInteractionResponseBuilder().WithContent("Something went wrong!").AsEphemeral());
+    }
+    internal static async Task ModalSubmission(DiscordClient client, ModalSubmittedEventArgs args)
+    {
+        LogDebug("Raw Modal Submission ID: \"{arg0}\"", args.Id);
+        if (!args.Id.StartsWith("deBOTC"))
+        {
+            return;
+        }
+        ServerInfo info = Servers[args.Interaction.Guild.Id];
+        string id = args.Id["deBOTC".Length..];
+        info.Logger.LogInformation("Modal submitted with ID \"{arg0}\"", id);
+        string[] validTypes = ["CharacterViewModal", "GameInfoModal", "EditScriptModal", "EditCharacterModal", "CharacterBrowserModal"];
+        string type = null;
+        for (int i = 0; i < validTypes.Length; i++)
+        {
+            if (!id.StartsWith(validTypes[i]))
+            {
+                continue;
+            }
+            type = validTypes[i];
+            break;
+        }
+        if (string.IsNullOrEmpty(type))
+        {
+            return;
+        }
+        try
+        {
+            switch (type)
+            {
+                case "CharacterViewModal":
                 {
-                    type = validTypes[i];
+                    await CharacterInfoBuilder.Modal(args, id[type.Length..]);
+                    break;
+                }
+                case "GameInfoModal":
+                {
+                    await GameInfoBuilder.Modal(args, id[type.Length..]);
+                    break;
+                }
+                case "EditScriptModal":
+                {
+                    await EditScriptBuilder.Modal(args, id[type.Length..]);
+                    break;
+                }
+                case "EditCharacterModal":
+                {
+                    await EditCharacterBuilder.Modal(args, id[type.Length..]);
+                    break;
+                }
+                case "CharacterBrowserModal":
+                {
+                    await CharacterBrowserBuilder.Modal(args, id[type.Length..]);
+                    break;
+                }
+                default:
+                {
+                    info.Logger.LogError("Modal with ID \"{arg0}\" was invalid!", id);
                     break;
                 }
             }
-            if (type != string.Empty)
+        }
+        catch (Exception exception)
+        {
+            info.Logger.LogError(exception, "Something went wrong when user with ID \"{arg0}\" submitted modal with ID \"{arg1}\"!", args.Interaction.User.Id, id);
+        }
+        if (args.Interaction.ResponseState > DiscordInteractionResponseState.Unacknowledged)
+        {
+            return;
+        }
+        await args.Interaction.CreateResponseAsync(DiscordInteractionResponseType.ChannelMessageWithSource, new DiscordInteractionResponseBuilder().WithContent("Something went wrong!").AsEphemeral());
+    }
+    internal static async Task MessageDeleted(DiscordClient client, MessageDeletedEventArgs args)
+    {
+        if (args.Message.Author != client.CurrentUser)
+        {
+            return;
+        }
+        ServerInfo info = Servers[args.Guild.Id];
+        ulong messageId = args.Message.Id;
+        if (await info.RemoveGameInfoBuilder(messageId))
+        {
+            return;
+        }
+        if (await info.RemoveCharacterInfoBuilder(messageId))
+        {
+            return;
+        }
+        if (await info.RemoveScriptInfoBuilder(messageId))
+        {
+            return;
+        }
+        if (await info.RemoveGameInfoReply(messageId))
+        {
+            return;
+        }
+    }
+    internal static async Task JoinedServer(DiscordClient client, GuildCreatedEventArgs args)
+    {
+        Logger.LogInformation("Joined server: \"{arg0}\"", args.Guild.Name);
+        await InitializeServer(args.Guild);
+    }
+    internal static async Task LeftServer(DiscordClient client, GuildDeletedEventArgs args)
+    {
+        Logger.LogInformation("Left server: \"{arg0}\"", args.Guild.Name);
+        if (!Servers.TryRemove(args.Guild.Id, out ServerInfo info))
+        {
+            return;
+        }
+        await info.RemoveData();
+    }
+    internal static async Task ServerAvailable(DiscordClient client, GuildAvailableEventArgs args)
+    {
+        Logger.LogInformation("Server: \"{arg0}\" is available!", args.Guild.Name);
+        await InitializeServer(args.Guild);
+    }
+    internal static async Task EndProgram(int exitCode, bool backup = false)
+    {
+        if (backup)
+        {
+            await DataStorage.CreateBackup();
+        }
+        await BOTCLoggerProvider.Instance.WriteLogsAsync();
+        Environment.Exit(exitCode);
+    }
+    internal static void LogDebug(string message, params object[] args)
+    {
+        DeBUtils.LogDebug(Logger, message, args);
+    }
+    internal static async Task UnitTests()
+    {
+        try
+        {
+            ScriptFull[] scripts = await DataStorage.GetScripts();
+            LogDebug("\nVanilla Scripts from database -");
+            for (int i = 0; i < scripts.Length; i++)
             {
-                switch (type)
+                ScriptFull script = scripts[i];
+                LogDebug("\n\t{arg0} -\n\tName: {arg1}\n\tLogo: {arg2}\n\tAlmanac: {arg3}\n\tCharacters -\n", script.Script.Id, script.Script.Name, script.Script.Logo.AbsoluteUri, script.Script.Almanac.AbsoluteUri);
+                for (int j = 0; j < script.VanillaCharacters.Count; j++)
                 {
-                    case "Builder":
+                    Character character = await DataStorage.GetCharacter(script.VanillaCharacters[j]);
+                    LogDebug("\n\t\t{arg0} -\n\t\t\tName: {arg1}\n\t\t\tTeam: {arg2}\n\t\t\tAbility: {arg3}\n\t\t\tEdition: {arg4}\n\t\t\tFlavour: {arg5}\n\t\t\tFirstNightReminder: {arg6}\n\t\t\tOtherNightReminder: {arg7}\n\t\t\tSetup : {arg8}\n\t\t\tImages -\n\t\t\t\t{arg9}\n\t\t\tReminders -\n\t\t\t\t{arg10}\n\t\t\tGlobalReminders -\n\t\t\t\t{arg11}", character.Id, character.Name, character.Team, character.Ability, character.Edition, character.Flavour, character.FirstNightReminder, character.OtherNightReminder, character.Setup, character.Images.Select(x => x?.AbsoluteUri).NullableJoin("\n\t\t\t\t"), character.Reminders.NullableJoin("\n\t\t\t\t"), character.GlobalReminders.NullableJoin("\n\t\t\t\t"));
+                    Jinx[] jinxes = character.Jinxes;
+                    if (jinxes != null && jinxes.Length > 0)
+                    {
+                        LogDebug("\n\t\t\tJinxes -");
+                        for (int k = 0; k < jinxes.Length; k++)
                         {
-                            await BuilderButton(info, id["Builder".Length..], args);
-                            break;
+                            Jinx jinx = jinxes[k];
+                            LogDebug("\t\t\t\t{arg0}: {arg1}", jinx.Id, jinx.Reason);
                         }
+                    }
+                    CharacterIntegration[] specials = character.Special;
+                    if (specials != null && specials.Length > 0)
+                    {
+                        LogDebug("\n\t\t\tSpecials -");
+                        for (int k = 0; k < specials.Length; k++)
+                        {
+                            CharacterIntegration special = specials[k];
+                            LogDebug("\t\t\t\tType: {arg0}\n\t\t\t\tName: {arg1}\n\t\t\t\tValue: {arg2}\n\t\t\t\tTime: {arg3}\n\t\t\t\tGlobal: {arg4}\n", special.Type, special.Name, special.Value, special.Time, special.Global);
+                        }
+                    }
                 }
+                using FileStream file = new(script.Script.Id + ".json", FileMode.Create);
+                using Stream memory = await BOTCData.WriteScriptJson(script);
+                memory.Position = 0;
+                await memory.CopyToAsync(file);
+                await file.FlushAsync();
             }
-            if (args.Interaction.ResponseState == DiscordInteractionResponseState.Unacknowledged)
+            LogDebug("\nVanilla Scripts from JSON -");
+            for (int i = 0; i < scripts.Length; i++)
             {
-                await args.Interaction.CreateResponseAsync(DiscordInteractionResponseType.DeferredMessageUpdate);
-            }
-            else if (args.Interaction.ResponseState == DiscordInteractionResponseState.Replied)
-            {
-                info.RegisterMessage(await args.Interaction.GetOriginalResponseAsync());
-            }
-        }
-        public static async Task BuilderButton(ServerInfo info, string id, ComponentInteractionCreatedEventArgs args)
-        {
-            await args.Interaction.CreateResponseAsync(DiscordInteractionResponseType.DeferredMessageUpdate);
-        }
-        public static async Task MessageDeleted(DiscordClient client, MessageDeletedEventArgs args)
-        {
-            await Task.Run(() =>
-            {
-                ServerInfo info = activeServers[args.Guild.Id];
-                info.messages.Remove(args.Message.Id);
-            });
-        }
-        public static async Task ChannelDeleted(DiscordClient client, ChannelDeletedEventArgs args)
-        {
-            await Task.Run(() =>
-            {
-                activeServers[args.Guild.Id].channels.Remove(args.Channel.Id);
-            });
-        }
-        public static async Task RoleDeleted(DiscordClient client, GuildRoleDeletedEventArgs args)
-        {
-            await Task.Run(() =>
-            {
-                activeServers[args.Guild.Id].roles.Remove(args.Role.Id);
-            });
-        }
-        public static async Task MemberLeft(DiscordClient client, GuildMemberRemovedEventArgs args)
-        {
-            await Task.Run(() =>
-            {
-                activeServers[args.Guild.Id].members.Remove(args.Member.Id);
-            });
-        }
-        public static async Task JoinedServer(DiscordClient client, GuildCreatedEventArgs args)
-        {
-            DiscordGuild guild = args.Guild;
-            await ServerInfo.BotLog($"Joined server: \"{guild.Name}\"");
-            await InitializeServer(guild);
-        }
-        public static async Task LeftServer(DiscordClient client, GuildDeletedEventArgs args)
-        {
-            ulong id = args.Guild.Id;
-            ServerInfo info = activeServers[id];
-            try
-            {
-                await SaveServerInfo(info);
-                activeServers.Remove(id);
-            }
-            catch (Exception exception)
-            {
-                await info.Log(exception);
-            }
-        }
-        public static async Task ServerUnavailable(DiscordClient client, GuildUnavailableEventArgs args)
-        {
-            DiscordGuild guild = args.Guild;
-            ulong id = guild.Id;
-            await ServerInfo.BotLog($"Server: \"{guild.Name}\" is unavailable!");
-            activeServers.TryGetValue(id, out ServerInfo info);
-            try
-            {
-                if (info != null)
+                FileStream file = new(scripts[i].Script.Id + ".json", FileMode.Open);
+                ScriptFull script = await BOTCData.GetScriptJson(file);
+                LogDebug("\n\t{arg0} -\n\tName: {arg1}\n\tLogo: {arg2}\n\tAlmanac: {arg3}\n\tCharacters -\n", script.Script.Id, script.Script.Name, script.Script.Logo.AbsoluteUri, script.Script.Almanac.AbsoluteUri);
+                for (int j = 0; j < script.VanillaCharacters.Count; j++)
                 {
-                    await SaveServerInfo(info);
-                    activeServers.Remove(id);
+                    Character character = await DataStorage.GetCharacter(script.VanillaCharacters[j]);
+                    LogDebug("\n\t\t{arg0} -\n\t\t\tName: {arg1}\n\t\t\tTeam: {arg2}\n\t\t\tAbility: {arg3}\n\t\t\tEdition: {arg4}\n\t\t\tFlavour: {arg5}\n\t\t\tFirstNightReminder: {arg6}\n\t\t\tOtherNightReminder: {arg7}\n\t\t\tSetup : {arg8}\n\t\t\tImages -\n\t\t\t\t{arg9}\n\t\t\tReminders -\n\t\t\t\t{arg10}\n\t\t\tGlobalReminders -\n\t\t\t\t{arg11}", character.Id, character.Name, character.Team, character.Ability, character.Edition, character.Flavour, character.FirstNightReminder, character.OtherNightReminder, character.Setup, character.Images.Select(x => x?.AbsoluteUri).NullableJoin("\n\t\t\t\t"), character.Reminders.NullableJoin("\n\t\t\t\t"), character.GlobalReminders.NullableJoin("\n\t\t\t\t"));
+                    Jinx[] jinxes = character.Jinxes;
+                    if (jinxes != null && jinxes.Length > 0)
+                    {
+                        LogDebug("\n\t\t\tJinxes -");
+                        for (int k = 0; k < jinxes.Length; k++)
+                        {
+                            Jinx jinx = jinxes[k];
+                            LogDebug("\t\t\t\t{arg0}: {arg1}", jinx.Id, jinx.Reason);
+                        }
+                    }
+                    CharacterIntegration[] specials = character.Special;
+                    if (specials != null)
+                    {
+                        LogDebug("\n\t\t\tSpecials -");
+                        for (int k = 0; k < specials.Length; k++)
+                        {
+                            CharacterIntegration special = specials[k];
+                            LogDebug("\t\t\t\tType: {arg0}\n\t\t\t\tName: {arg1}\n\t\t\t\tValue: {arg2}\n\t\t\t\tTime: {arg3}\n\t\t\t\tGlobal: {arg4}\n", special.Type, special.Name, special.Value, special.Time, special.Global);
+                        }
+                    }
                 }
             }
-            catch (Exception exception)
+            FileInfo[] files = new DirectoryInfo(AppContext.BaseDirectory).CreateSubdirectory("test").GetFiles("*.json");
+            LogDebug("\nCustom Scripts from JSON -");
+            for (int i = 0; i < files.Length; i++)
             {
-                if (info != null)
+                FileStream file = new(files[i].FullName, FileMode.Open);
+                ScriptFull script = await BOTCData.GetScriptJson(file);
+                CustomScriptData scriptData = script.CustomScript;
+                LogDebug("\n\t{arg0} -\n\tAuthor: {arg1}\n\tLogo: {arg2}\n\tHideTitle: {arg3}\n\tBackground: {arg4}\n\tAlmanac: {arg5}\n\tBootlegger -\n\t\t{arg6}\n\tFirstNight -\n\t\t{arg7}\n\tOtherNight -\n\t\t{arg8}\n\tVanilla Characters -\n\t\t{arg9}", scriptData.Name, scriptData.Author, scriptData.Logo?.AbsoluteUri, scriptData.HideTitle, scriptData.Background?.AbsoluteUri, scriptData.Almanac?.AbsoluteUri, scriptData.Bootlegger.NullableJoin("\n\t\t"), scriptData.FirstNight.NullableJoin("\n\t\t"), scriptData.OtherNight.NullableJoin("\n\t\t"), script.VanillaCharacters.NullableJoin("\n\t\t"));
+                if (script.CustomCharacters != null)
                 {
-                    await info.Log(exception);
+                    LogDebug("\n\tCustom Characters -");
+                    for (int j = 0; j < script.CustomCharacters.Count; j++)
+                    {
+                        Character character = script.CustomCharacters[j];
+                        if (character == null)
+                        {
+                            continue;
+                        }
+                        LogDebug("\n\t\t{arg0} -\n\t\t\tName: {arg1}\n\t\t\tTeam: {arg2}\n\t\t\tAbility: {arg3}\n\t\t\tEdition: {arg4}\n\t\t\tFlavour: {arg5}\n\t\t\tFirstNight: {arg6}\n\t\t\tFirstNightReminder: {arg7}\n\t\t\tOtherNight: {arg8}\n\t\t\tOtherNightReminder: {arg9}\n\t\t\tSetup: {arg10}\n\t\t\tImages -\n\t\t\t\t{arg11}\n\t\t\tReminders -\n\t\t\t\t{arg12}\n\t\t\tGlobalReminders -\n\t\t\t\t{arg13}", character.Id, character.Name, character.Team, character.Ability, character.Edition, character.Flavour, character.FirstNight, character.FirstNightReminder, character.OtherNight, character.OtherNightReminder, character.Setup, character.Images.Select(x => x?.AbsoluteUri).NullableJoin("\n\t\t\t\t"), character.Reminders.NullableJoin("\n\t\t\t\t"), character.GlobalReminders.NullableJoin("\n\t\t\t\t"));
+                        Jinx[] jinxes = character.Jinxes;
+                        if (jinxes != null && jinxes.Length > 0)
+                        {
+                            LogDebug("\n\t\t\tJinxes -");
+                            for (int k = 0; k < jinxes.Length; k++)
+                            {
+                                Jinx jinx = jinxes[k];
+                                LogDebug("\t\t\t\t{arg0}: {arg1}", jinx.Id, jinx.Reason);
+                            }
+                        }
+                        CharacterIntegration[] specials = character.Special;
+                        if (specials != null && specials.Length > 0)
+                        {
+                            LogDebug("\n\t\t\tSpecials -");
+                            for (int k = 0; k < specials.Length; k++)
+                            {
+                                CharacterIntegration special = specials[k];
+                                LogDebug("\t\t\t\tType: {arg0}\n\t\t\t\tName: {arg1}\n\t\t\t\tValue: {arg2}\n\t\t\t\tTime: {arg3}\n\t\t\t\tGlobal: {arg4}", special.Type, special.Name, special.Value, special.Time, special.Global);
+                            }
+                        }
+                    }
                 }
-                else
-                {
-                    await ServerInfo.BotLog($"Error occurred as server \"{guild.Name}\" became unavailable!");
-                    await ServerInfo.BotLog(exception);
-                }
+                await DataStorage.SetCustomScriptData(DebugId.Value, script);
             }
-        }
-        public static async Task ServerAvailable(DiscordClient client, GuildAvailableEventArgs args)
-        {
-            DiscordGuild guild = args.Guild;
-            ulong id = guild.Id;
-            await ServerInfo.BotLog($"Server: \"{guild.Name}\" is available!");
-            activeServers.TryGetValue(id, out ServerInfo info);
-            try
+            ScriptFull[] customScripts = await DataStorage.GetCustomScripts(DebugId.Value);
+            LogDebug("\nCustom Scripts from database -");
+            for (int i = 0; i < customScripts.Length; i++)
             {
-                if (info == null)
-                {
-                    await InitializeServer(guild);
-                }
-                else
-                {
-                    ServerSaveInfo saveInfo = await GetSavedInfo(id);
-                    saveInfo ??= new(info);
-                    await info.FillSavedValues(saveInfo);
-                }
-            }
-            catch (Exception exception)
-            {
-                if (info != null)
-                {
-                    await info.Log(exception);
-                }
-                else
-                {
-                    await ServerInfo.BotLog($"Error occurred as server \"{guild.Name}\" became available!");
-                    await ServerInfo.BotLog(exception);
-                }
-            }
-        }
-        public static async Task ConnectionZombied(DiscordClient client, ZombiedEventArgs args)
-        {
-            await ServerInfo.BotLog($"Connection zombied!");
-            List<ulong> serverIDs = [..activeServers.Keys];
-            for (int i = 0; i < serverIDs.Count; i++)
-            {
-                ulong id = serverIDs[i];
-                ServerInfo info = activeServers[id];
-                try
-                {
-                    await SaveServerInfo(info);
-                }
-                catch (Exception exception)
-                {
-                    await info.Log(exception);
-                }
-            }
-            activeServers.Clear();
-        }
-        public static string GenerateNightOrderMessage(string[] scriptNames, out bool split, out int half)
-        {
-            string finalString = "## Night 0 Order:\r";
-            List<Token> scriptTokens = [..BOTCCharacters.allTokens.Values.Where((x) => scriptNames.Contains(x.characterName) && (x.firstOrder != -1 || x.otherOrder != -1))];
-            scriptTokens.Sort((x, y) => x.firstOrder.CompareTo(y.firstOrder));
-            int tokenNo = 1;
-            for (int i = 0; i < scriptTokens.Count; i++)
-            {
-                Token token = scriptTokens[i];
-                if (token.firstOrder == -1)
+                ScriptFull script = customScripts[i];
+                CustomScriptData scriptData = script.CustomScript;
+                LogDebug("\n\t{arg0} -\n\tAuthor: {arg1}\n\tLogo: {arg2}\n\tHideTitle: {arg3}\n\tBackground: {arg4}\n\tAlmanac: {arg5}\n\tBootlegger -\n\t\t{arg6}\n\tFirstNight -\n\t\t{arg7}\n\tOtherNight -\n\t\t{arg8}\n\tVanilla Characters -\n\t\t{arg9}", scriptData.Name, scriptData.Author, scriptData.Logo?.AbsoluteUri, scriptData.HideTitle, scriptData.Background?.AbsoluteUri, scriptData.Almanac?.AbsoluteUri, scriptData.Bootlegger.NullableJoin("\n\t\t"), scriptData.FirstNight.NullableJoin("\n\t\t"), scriptData.OtherNight.NullableJoin("\n\t\t"), script.VanillaCharacters.NullableJoin("\n\t\t"));
+                if (script.CustomCharacters == null)
                 {
                     continue;
                 }
-                finalString += $"**{tokenNo} - {token.characterName}**: {BOTCCharacters.firstNightOrder[token.firstOrder].Item2}\r";
-                tokenNo++;
-            }
-            half = finalString.Length;
-            finalString += "\r## Other Nights Order:\r";
-            scriptTokens.Sort((x, y) => x.otherOrder.CompareTo(y.otherOrder));
-            tokenNo = 1;
-            for (int i = 0; i < scriptTokens.Count; i++)
-            {
-                Token token = scriptTokens[i];
-                if (token.otherOrder == -1)
+                LogDebug("\n\tCustom Characters -");
+                for (int j = 0; j < script.CustomCharacters.Count; j++)
                 {
-                    continue;
+                    Character character = script.CustomCharacters[j];
+                    if (character == null)
+                    {
+                        continue;
+                    }
+                    LogDebug("\n\t\t{arg0} -\n\t\t\tName: {arg1}\n\t\t\tTeam: {arg2}\n\t\t\tAbility: {arg3}\n\t\t\tEdition: {arg4}\n\t\t\tFlavour: {arg5}\n\t\t\tFirstNight: {arg6}\n\t\t\tFirstNightReminder: {arg7}\n\t\t\tOtherNight: {arg8}\n\t\t\tOtherNightReminder: {arg9}\n\t\t\tSetup: {arg10}\n\t\t\tImages -\n\t\t\t\t{arg11}\n\t\t\tReminders -\n\t\t\t\t{arg12}\n\t\t\tGlobalReminders -\n\t\t\t\t{arg13}", character.Id, character.Name, character.Team, character.Ability, character.Edition, character.Flavour, character.FirstNight, character.FirstNightReminder, character.OtherNight, character.OtherNightReminder, character.Setup, character.Images.Select(x => x?.AbsoluteUri).NullableJoin("\n\t\t\t\t"), character.Reminders.NullableJoin("\n\t\t\t\t"), character.GlobalReminders.NullableJoin("\n\t\t\t\t"));
+                    Jinx[] jinxes = character.Jinxes;
+                    if (jinxes != null && jinxes.Length > 0)
+                    {
+                        LogDebug("\n\t\t\tJinxes -");
+                        for (int k = 0; k < jinxes.Length; k++)
+                        {
+                            Jinx jinx = jinxes[k];
+                            LogDebug("\t\t\t\t{arg0}: {arg1}", jinx.Id, jinx.Reason);
+                        }
+                    }
+                    CharacterIntegration[] specials = character.Special;
+                    if (specials != null && specials.Length > 0)
+                    {
+                        LogDebug("\n\t\t\tSpecials -");
+                        for (int k = 0; k < specials.Length; k++)
+                        {
+                            CharacterIntegration special = specials[k];
+                            LogDebug("\t\t\t\tType: {arg0}\n\t\t\t\tName: {arg1}\n\t\t\t\tValue: {arg2}\n\t\t\t\tTime: {arg3}\n\t\t\t\tGlobal: {arg4}", special.Type, special.Name, special.Value, special.Time, special.Global);
+                        }
+                    }
                 }
-                finalString += $"**{tokenNo} - {token.characterName}**: {BOTCCharacters.otherNightOrder[token.otherOrder].Item2}\r";
-                tokenNo++;
             }
-            split = finalString.Length > 2000;
-            return finalString;
         }
-        public static int Iterate(int count, int index, bool clock = true)
+        catch (Exception exception)
         {
-            if (clock)
-            {
-                index++;
-            }
-            else
-            {
-                index--;
-            }
-            if (index >= count)
-            {
-                index = 0;
-            }
-            else if (index < 0)
-            {
-                index = count - 1;
-            }
-            return index;
+            Logger.LogError(exception, "Test failed!");
         }
     }
 }

@@ -1,0 +1,5 @@
+﻿is_global = true
+dotnet_style_namespace_match_folder = false
+dotnet_diagnostic.CA1873.severity = none
+dotnet_diagnostic.CA1848.severity = none
+dotnet_diagnostic.CA2254.severity = none
